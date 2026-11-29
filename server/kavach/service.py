@@ -13,9 +13,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import graph as G
-from .pack import load_pack, PackError
+from .pack import load_pack
 from .statewide_routes import StatewideRoutes
-from .signing import (APPROVABLE_STATES, MAX_EVENT_BYTES, OBSERVATION_TYPES, ROLE_FIELD,
+from .signing import (APPROVABLE_STATES, MAX_EVENT_BYTES, OBSERVATION_TYPES,
                       ROLE_SUPERVISOR, TrustRegistry, now_iso)
 
 SCHEMA = """
@@ -99,7 +99,9 @@ class Hub:
                 if same:
                     return {"status": "duplicate", "event_id": body["event_id"]}
                 return self._reject("event_id reused with different content")
-            received = now_iso()
+            # Preserve ordering when multiple events arrive in the same second. Status
+            # resolution chooses the newest approval by this server receipt timestamp.
+            received = datetime.now(timezone.utc).isoformat(timespec="microseconds")
             self.db.execute(
                 "INSERT INTO events(event_id,kind,asset_id,body_json,signature,key_id,received_at) VALUES(?,?,?,?,?,?,?)",
                 (body["event_id"], kind, body["asset_id"], json.dumps(body, sort_keys=True), signature, key_id, received))
@@ -225,6 +227,14 @@ class Hub:
             return {"error": "signed statewide route database is not installed"}
         # The current trust registry only covers pilot crossings, so statewide crossings stay UNKNOWN.
         return self.statewide_routes.compute(origin, dest, vehicle, policy)
+
+    def route_statewide_coordinates(self, origin: tuple[float, float], destination: tuple[float, float],
+                                    vehicle: str = "light", policy: str = G.STRICT) -> dict:
+        if self.statewide_routes is None:
+            return {"error": "signed statewide route database is not installed"}
+        # No statewide OSM crossing is field-verified by the pilot trust registry.
+        return self.statewide_routes.compute_coordinates(*origin, *destination, vehicle=vehicle,
+            policy=policy, statuses={})
 
     def isolated(self, vehicle: str = "light", policy: str = G.STRICT, scenario_at_risk=None) -> list[dict]:
         return G.isolated_settlements(self.graph, self._status_map(scenario_at_risk), vehicle, policy)

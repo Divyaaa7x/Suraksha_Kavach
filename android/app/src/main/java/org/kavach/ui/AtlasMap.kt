@@ -95,6 +95,7 @@ fun AtlasMap(
     bottomPaddingPx: Int,
     onBearing: (Float) -> Unit,
     onSelectCrossing: (String) -> Unit,
+    onMapLongPress: (Pair<Double, Double>) -> Unit = {},
     previewing: Boolean,
     onPreviewDone: () -> Unit,
     onBackdrop: (Backdrop) -> Unit,
@@ -106,6 +107,7 @@ fun AtlasMap(
     var style by remember { mutableStateOf<Style?>(null) }
     val bearing by rememberUpdatedState(onBearing)
     val select by rememberUpdatedState(onSelectCrossing)
+    val mapLongPress by rememberUpdatedState(onMapLongPress)
     val previewDone by rememberUpdatedState(onPreviewDone)
     val backdrop by rememberUpdatedState(onBackdrop)
     var settled by remember { mutableStateOf(0) } // bumps whenever the picture behind the glass changed
@@ -137,6 +139,10 @@ fun AtlasMap(
                     .firstOrNull()?.getStringProperty("id")
                 if (hit != null) select(hit)
                 hit != null
+            }
+            m.addOnMapLongClickListener { at ->
+                mapLongPress(at.latitude to at.longitude)
+                true
             }
             m.addOnCameraIdleListener { settled++ }
             map = m

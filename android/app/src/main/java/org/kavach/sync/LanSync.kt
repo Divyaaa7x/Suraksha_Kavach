@@ -2,12 +2,14 @@ package org.kavach.sync
 
 import org.kavach.core.Json
 import org.kavach.data.OpsMission
+import org.kavach.data.OpsTaskAction
 import org.kavach.data.TaskDao
 import org.kavach.data.TaskOutboxEntity
 import org.kavach.service.KavachNode
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.time.Instant
 
 internal fun isPrivateHubUrl(url: URL): Boolean {
     if (url.protocol !in setOf("http", "https") || url.userInfo != null || url.query != null || url.ref != null) return false
@@ -78,7 +80,9 @@ class LanSync(private val node: KavachNode, private val taskDao: TaskDao) {
             val raw = getJson(URL("$base/v1/ops/missions?responder_id=${pathSegment(responderId)}"), hubToken) as? List<*>
                 ?: error("hub returned an invalid missions response")
             val missions = raw.map(OpsMission::parse)
-            taskDao.upsertTasks(missions.map { it.entity() })
+            val deliveries = missions.filter { it.state in setOf("SENT", "FORWARDED") }
+                .map { OpsTaskAction.receipt(it.missionId, responderId, "DELIVERED", Instant.now().toString()) }
+            taskDao.storeReceivedMissions(missions.map { it.entity() }, deliveries)
             return missions
         }
 

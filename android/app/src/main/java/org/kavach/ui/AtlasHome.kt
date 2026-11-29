@@ -129,6 +129,10 @@ fun AtlasHome(vm: KavachViewModel, onRequestLocation: () -> Unit, onStartNearby:
     val context = LocalContext.current
     val vector = online || indiaSaved(context)
     var previewing by remember { mutableStateOf(false) }
+    var directionsOrigin by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var directionsDestination by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var routePickTarget by remember { mutableStateOf<String?>(null) }
+    var onlineRouteGeometry by remember { mutableStateOf<List<Pair<Double, Double>>>(emptyList()) }
     var webHits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
     var webNote by remember { mutableStateOf("") }
     var tilted by remember { mutableStateOf(false) }
@@ -199,6 +203,8 @@ fun AtlasHome(vm: KavachViewModel, onRequestLocation: () -> Unit, onStartNearby:
         vm.selectedCrossing = null
         place = null
         focusPoint = null
+        onlineRouteGeometry = emptyList()
+        routePickTarget = null
         query = ""
         open(Page.BROWSE, Detent.PEEK)
     }
@@ -243,7 +249,10 @@ fun AtlasHome(vm: KavachViewModel, onRequestLocation: () -> Unit, onStartNearby:
         val containerPx = with(LocalDensity.current) { height.toPx() }
 
         val database = ready.offlineMapDatabase
-        val telangana = vm.indiaAreas().firstOrNull { it.code == "IN-TG" }
+        val offlineRegions = vm.offlineMapRegions()
+        val mapAreaCode = vm.selectedMapArea.takeIf { selected -> offlineRegions.any { it.first == selected } }
+            ?: offlineRegions.firstOrNull()?.first
+        val mapArea = vm.indiaAreas().firstOrNull { it.code == mapAreaCode }
         if (vector) {
             val markers = remember(graph, vm.statuses) {
                 graph.edges.values.filter { it.crossingId != null }.distinctBy { it.crossingId }.mapNotNull { e ->
@@ -255,8 +264,9 @@ fun AtlasHome(vm: KavachViewModel, onRequestLocation: () -> Unit, onStartNearby:
                 }
             }
             // One continuous line from the ordered path: MapLibre drops tiny separate pieces when zoomed out.
-            val route = remember(vm.route, vm.highlightedRouteCoordinates) {
-                if (vm.highlightedRouteCoordinates.isNotEmpty()) listOf(vm.highlightedRouteCoordinates)
+            val route = remember(vm.route, vm.highlightedRouteCoordinates, onlineRouteGeometry) {
+                if (onlineRouteGeometry.isNotEmpty()) listOf(onlineRouteGeometry)
+                else if (vm.highlightedRouteCoordinates.isNotEmpty()) listOf(vm.highlightedRouteCoordinates)
                 else listOf(vm.route?.path.orEmpty().mapNotNull { id -> graph.nodes[id]?.let { it.lat to it.lon } })
             }
             val user = vm.fix?.let { it.lat to it.lon }
@@ -265,6 +275,16 @@ fun AtlasHome(vm: KavachViewModel, onRequestLocation: () -> Unit, onStartNearby:
                 pin = focusPoint?.takeIf { it != user }, user = user, tilted = tilted, resetSignal = resetSignal,
                 bottomPaddingPx = if (sheet.detent == Detent.PEEK) 0 else (containerPx * 0.48f).toInt(),
                 onBearing = { bearing = it }, onSelectCrossing = { vm.selectedCrossing = it },
+                onMapLongPress = { point ->
+                    when (routePickTarget) {
+                        "origin" -> directionsOrigin = point
+                        "destination" -> directionsDestination = point
+                    }
+                    if (routePickTarget != null) {
+                        focusPoint = point
+                        routePickTarget = null
+                    }
+                },
                 previewing = previewing, onPreviewDone = { previewing = false }, onBackdrop = { backdrop = it },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -272,14 +292,25 @@ fun AtlasHome(vm: KavachViewModel, onRequestLocation: () -> Unit, onStartNearby:
                 enter = fadeIn(), exit = fadeOut()) {
                 Text("© OpenStreetMap contributors", fontSize = 9.sp, color = Color.White.copy(alpha = 0.7f))
             }
-        } else if (database != null && telangana != null) {
+        } else if (database != null && mapArea != null) {
             TelanganaOfflineMap(
-                database = database, state = telangana, graph = graph, statuses = vm.statuses,
+                database = database, state = mapArea, graph = graph, statuses = vm.statuses,
                 selectedCrossing = vm.selectedCrossing, highlightedEdges = vm.highlightedRouteEdges,
                 onSelectCrossing = { vm.selectedCrossing = it }, mapHeight = height,
-                focusLocation = focusPoint, highlightedRouteCoordinates = vm.highlightedRouteCoordinates,
+                focusLocation = focusPoint,
+                highlightedRouteCoordinates = onlineRouteGeometry.ifEmpty { vm.highlightedRouteCoordinates },
                 chromeless = true, dark = dark, resetSignal = resetSignal, bottomInset = peek,
                 userLocation = vm.fix?.let { it.lat to it.lon },
+                onMapLongPress = { point ->
+                    when (routePickTarget) {
+                        "origin" -> directionsOrigin = point
+                        "destination" -> directionsDestination = point
+                    }
+                    if (routePickTarget != null) {
+                        focusPoint = point
+                        routePickTarget = null
+                    }
+                },
             )
         } else {
             Box(Modifier.fillMaxSize().padding(top = 96.dp)) {
@@ -378,7 +409,10 @@ fun AtlasHome(vm: KavachViewModel, onRequestLocation: () -> Unit, onStartNearby:
                         NearbyRow { query = it }
                         Heading("Field tools")
                         CardGroup {
-                            val tools = Page.entries.filter { it.title.isNotEmpty() }
+                            // Keep the field task workflow visibly reachable in the map tool menu.
+                            // An explicit order also prevents enum-entry filtering from hiding it.
+                            val tools = listOf(Page.DIRECTIONS, Page.REPORT, Page.STATUS, Page.FIELD_TASKS,
+                                Page.ANALYSIS, Page.SYNC, Page.AUDIT, Page.REGIONS)
                             tools.forEachIndexed { i, target ->
                                 ToolRow(target) { open(target, Detent.FULL) }
                                 if (i < tools.lastIndex) HorizontalDivider(Modifier.padding(start = 58.dp),
@@ -404,12 +438,29 @@ fun AtlasHome(vm: KavachViewModel, onRequestLocation: () -> Unit, onStartNearby:
                         onReport = { open(Page.REPORT, Detent.FULL) }) }
                 }
                 Page.DIRECTIONS -> Column(pageModifier) {
-                    if (vm.hasOfflineStatewideRoutes()) RoutesScreen(vm, destinationId = place?.key) {
-                        focusPoint = null
-                        open(Page.BROWSE, Detent.PEEK)
-                    } else DirectionsPanel(vm, place?.key, previewing) {
+                    DirectionsPanel(
+                        vm, place?.key, previewing,
+                        currentLocation = vm.fix?.let { it.lat to it.lon },
+                        initialDestination = place?.let { it.lat to it.lon },
+                        pickedOrigin = directionsOrigin,
+                        pickedDestination = directionsDestination,
+                        isOnline = online,
+                        includePilotRoute = !vm.hasOfflineStatewideRoutes(),
+                        mapPickTarget = routePickTarget,
+                        onRequestLocation = onRequestLocation,
+                        onPickMap = { routePickTarget = it },
+                        onCancelMapPick = { routePickTarget = null },
+                        onOnlineRoute = { route -> onlineRouteGeometry = route },
+                    ) {
                         previewing = it
                         if (it) scope.launch { sheet.settle(Detent.HALF) }
+                    }
+                    if (vm.hasOfflineStatewideRoutes()) {
+                        Spacer(Modifier.height(12.dp))
+                        RoutesScreen(vm, destinationId = place?.key) {
+                            focusPoint = null
+                            open(Page.BROWSE, Detent.PEEK)
+                        }
                     }
                     Spacer(Modifier.height(24.dp))
                 }

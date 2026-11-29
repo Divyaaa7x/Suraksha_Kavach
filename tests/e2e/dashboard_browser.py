@@ -179,3 +179,129 @@ def test_dashboard_searches_and_draws_statewide_route(tmp_path):
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+
+
+def test_dashboard_coordinate_route_posts_policy_and_shows_alternatives(tmp_path):
+    url, server, thread = _start_hub(tmp_path)
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            page = browser.new_page(viewport={"width": 1200, "height": 900})
+            requests = []
+            page.route("**/v1/routes/coordinates", lambda route: (
+                requests.append(json.loads(route.request.post_data)),
+                route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                    "result": "ROUTE_CANDIDATE", "coverage": "installed graph only", "caveat": "Synthetic browser fixture.",
+                    "routes": [
+                        {"distance_m": 1800, "travel_time_s": 240, "geometry": [[17.0, 78.0], [17.01, 78.01]]},
+                        {"distance_m": 2100, "travel_time_s": 300, "geometry": [[17.0, 78.0], [17.02, 78.02]]},
+                    ],
+                })),
+            ))
+            page.goto(url, wait_until="networkidle")
+            page.locator("#coordinateDirections summary").click()
+            page.locator("#coordinateOrigin").fill("17.0, 78.0")
+            page.locator("#coordinateDestination").fill("17.01, 78.01")
+            page.get_by_role("button", name="Compute installed-graph route").click()
+            page.wait_for_function("document.querySelector('#coordinateRouteOut').textContent.includes('1.8 km')")
+            assert requests == [{
+                "origin": {"lat": 17.0, "lon": 78.0}, "destination": {"lat": 17.01, "lon": 78.01},
+                "vehicle": "light", "policy": "strict", "alternatives": 2,
+            }]
+            assert not page.locator("#coordinateAlternativeWrap").is_hidden()
+            assert page.evaluate("routeGeometry.length") == 2
+            page.locator("#coordinateAlternative").select_option("1")
+            assert "2.1 km" in page.locator("#coordinateRouteOut").inner_text()
+            assert "Synthetic browser fixture." in page.locator("#coordinateRouteOut").inner_text()
+            page.get_by_role("button", name="Pick origin on map").click()
+            page.locator("#map").click(position={"x": 200, "y": 200})
+            assert len(page.locator("#coordinateOrigin").input_value().split(",")) == 2
+            assert "Map point selected" in page.locator("#coordinateRouteOut").inner_text()
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+
+def test_dashboard_online_osrm_routes_coordinates_with_consent_and_rate_limit(tmp_path):
+    url, server, thread = _start_hub(tmp_path)
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            page = browser.new_page(viewport={"width": 1200, "height": 900})
+            requests = []
+            page.on("request", lambda request: requests.append(request.url))
+
+            def mock_osrm(route):
+                page.evaluate("window.__osrmNetworkTimes = (window.__osrmNetworkTimes || []); window.__osrmNetworkTimes.push(performance.now())")
+                route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                    "code": "Ok", "routes": [
+                        {"distance": 2000, "duration": 300, "geometry": {"coordinates": [[78.0,17.0],[78.01,17.01]]},
+                         "legs": [{"steps": [
+                             {"distance": 0, "name": "", "maneuver": {"type": "depart"}},
+                             {"distance": 900, "name": "Main Road", "maneuver": {"type": "turn", "modifier": "right"}},
+                             {"distance": 1100, "name": "", "maneuver": {"type": "arrive"}},
+                         ]}]},
+                        {"distance": 2400, "duration": 360, "geometry": {"coordinates": [[78.0,17.0],[78.02,17.02]]},
+                         "legs": [{"steps": [{"distance": 2400, "name": "Ring Road", "maneuver": {"type": "continue"}}]}]},
+                    ],
+                }))
+
+            page.route("https://router.project-osrm.org/route/v1/driving/**", mock_osrm)
+            page.goto(url, wait_until="networkidle")
+            page.locator("#coordinateDirections summary").click()
+            page.locator("#coordinateMode").select_option("online")
+            page.locator("#coordinateOrigin").fill("17.0, 78.0")
+            page.locator("#coordinateDestination").fill("17.01, 78.01")
+            page.get_by_role("button", name="Get online driving directions").click()
+            assert "consent box" in page.locator("#coordinateRouteOut").inner_text()
+            assert not any("router.project-osrm.org" in request for request in requests)
+
+            page.locator("#onlineConsent").check()
+            page.get_by_role("button", name="Get online driving directions").click()
+            page.wait_for_function("document.querySelector('#coordinateRouteOut').textContent.includes('OSRM driving')")
+            assert "17.0,78.0" not in page.locator("#coordinateRouteOut").inner_text()
+            assert "turn right onto Main Road" in page.locator("#onlineSteps").inner_text()
+            assert page.evaluate("routeGeometry.length") == 2
+            assert not page.locator("#coordinateAlternativeWrap").is_hidden()
+            osrm_requests = [request for request in requests if "router.project-osrm.org" in request]
+            assert len(osrm_requests) == 1
+            assert "78,17;78.01,17.01" in osrm_requests[0]
+            assert "alternatives=2" in osrm_requests[0] and "steps=true" in osrm_requests[0]
+            assert all("78,17" not in request and "78.01,17.01" not in request
+                       for request in requests if "router.project-osrm.org" not in request)
+
+            first_request_at = page.evaluate("lastOsrmRequestAt")
+            page.locator("#coordinateGo").click()
+            page.wait_for_function("(window.__osrmNetworkTimes || []).length === 2")
+            second_request_at = page.evaluate("lastOsrmRequestAt")
+            assert second_request_at - first_request_at >= 1000
+            page.locator("#coordinateAlternative").select_option("1")
+            assert "continue onto Ring Road" in page.locator("#onlineSteps").inner_text()
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+
+def test_dashboard_online_osrm_failure_is_clear(tmp_path):
+    url, server, thread = _start_hub(tmp_path)
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            page = browser.new_page()
+            page.route("https://router.project-osrm.org/route/v1/driving/**",
+                       lambda route: route.fulfill(status=503, body="unavailable"))
+            page.goto(url, wait_until="networkidle")
+            page.locator("#coordinateDirections summary").click()
+            page.locator("#coordinateMode").select_option("online")
+            page.locator("#coordinateOrigin").fill("17.0, 78.0")
+            page.locator("#coordinateDestination").fill("17.01, 78.01")
+            page.locator("#onlineConsent").check()
+            page.get_by_role("button", name="Get online driving directions").click()
+            page.wait_for_function("document.querySelector('#coordinateRouteOut').textContent.includes('HTTP 503')")
+            assert page.locator("#onlineSteps").is_hidden()
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)

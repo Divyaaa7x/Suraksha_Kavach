@@ -37,11 +37,13 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -66,6 +68,7 @@ import org.kavach.graph.OfflineRoutePlace
 import org.kavach.graph.RoadGraph
 import org.kavach.graph.Status
 import org.kavach.sync.NearbyRelay
+import kotlinx.coroutines.delay
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 
@@ -175,6 +178,10 @@ internal fun MapScreen(vm: KavachViewModel) {
     val graph = vm.graph() ?: return
     val areas = vm.indiaAreas()
     val selectedArea = areas.firstOrNull { it.code == vm.selectedMapArea }
+    val offlineRegions = vm.offlineMapRegions()
+    val offlineCodes = offlineRegions.map { it.first }.toSet()
+    val offlineAreas = areas.filter { it.code in offlineCodes }
+    val activeMapArea = selectedArea?.takeIf { it.code in offlineCodes } ?: offlineAreas.firstOrNull()
     val mapHeight = (LocalConfiguration.current.screenHeightDp * .45f).coerceIn(280f, 420f).dp
     val crossingOptions = remember(graph) {
         graph.crossings.keys.sorted().map { id -> id to "$id · ${graph.crossings[id]?.kind ?: "crossing"}" }
@@ -187,22 +194,25 @@ internal fun MapScreen(vm: KavachViewModel) {
                 NodePicker("State or UT", areas.map { it.code to it.name },
                     vm.selectedMapArea) { vm.selectedMapArea = it }
             }
-            Text(if (selectedArea?.code == "IN-TG") "Telangana offline road map · routes for Medak and Kamareddy"
+            Text(if (selectedArea != null && selectedArea.code in offlineCodes) "${selectedArea.name} offline road map · ${vm.offlineCoverageLabel()} coverage"
                 else "Reference boundary only · no local road map installed",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
     if (vm.showLocalDetail) {
-        Section("Telangana · offline map") {
+        Section("${activeMapArea?.name ?: "Regional"} · offline map") {
             OutlinedButton(onClick = { vm.showLocalDetail = false }) { Text("India") }
             val ready = packState as? PackState.Ready
             val mapDatabase = ready?.offlineMapDatabase
-            val telangana = areas.firstOrNull { it.code == "IN-TG" }
-            if (mapDatabase != null && telangana != null) {
+            if (offlineAreas.size > 1) {
+                NodePicker("Offline region", offlineAreas.map { it.code to it.name },
+                    activeMapArea?.code.orEmpty()) { vm.selectedMapArea = it }
+            }
+            if (mapDatabase != null && activeMapArea != null) {
                 TelanganaOfflineMap(
                     database = mapDatabase,
-                    state = telangana,
+                    state = activeMapArea,
                     graph = graph,
                     statuses = vm.statuses,
                     selectedCrossing = vm.selectedCrossing,
@@ -266,13 +276,13 @@ internal fun MapScreen(vm: KavachViewModel) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp))
-                Text(if (vm.hasOfflineStatewideRoutes()) "Offline route graph: Telangana · OSM"
+                Text(if (vm.hasOfflineStatewideRoutes()) "Offline route graph: ${vm.offlineCoverageLabel()} · OSM"
                     else "Route analysis: Medak and Kamareddy",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                Text(ready?.offlineMapError?.let { "Telangana detail map unavailable · pilot map shown" }
-                    ?: "Preparing Telangana detail map · pilot map available",
+                Text(ready?.offlineMapError?.let { "Regional detail map unavailable · pilot map shown" }
+                    ?: "Preparing regional detail map · pilot map available",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 RealMap(graph, vm.features(), vm.statuses, vm.selectedCrossing,
@@ -352,7 +362,10 @@ internal fun ReportScreen(vm: KavachViewModel, onRequestLocation: () -> Unit) {
             Modifier.padding(top = 6.dp),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-            Button(onClick = onRequestLocation) { Text("Get GPS fix") }
+            Button(onClick = onRequestLocation, enabled = !vm.gpsRequestActive) {
+                Text(if (vm.gpsRequestActive) "Acquiring GPS…" else "Get GPS fix")
+            }
+            if (vm.gpsRequestActive) TextButton(onClick = vm::cancelFixRequest) { Text("Cancel") }
             Button(onClick = { vm.submitObservation(asset, type, note) }, enabled = asset.isNotBlank()) {
                 Text("Save report")
             }
@@ -384,7 +397,7 @@ internal fun RoutesScreen(vm: KavachViewModel, destinationId: String? = null, on
     var statewideMode by remember(graph) { mutableStateOf(hasStatewideRoutes) }
     if (hasStatewideRoutes) Section("Routing coverage") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = statewideMode, onClick = { statewideMode = true }, label = { Text("Telangana offline") })
+            FilterChip(selected = statewideMode, onClick = { statewideMode = true }, label = { Text("${vm.offlineCoverageLabel()} offline") })
             FilterChip(selected = !statewideMode, onClick = { statewideMode = false }, label = { Text("Pilot") })
         }
     }
@@ -464,7 +477,7 @@ private fun StatewideRoutesScreen(vm: KavachViewModel, onShowMap: () -> Unit) {
     var destinationQuery by remember { mutableStateOf(vm.statewideDestination?.name.orEmpty()) }
     var vehicle by remember { mutableStateOf("light") }
     var policy by remember { mutableStateOf(Policy.STRICT) }
-    Section("Telangana · offline route planning") {
+    Section("${vm.offlineCoverageLabel()} · offline route planning") {
         Text("Search mapped places. Unknown crossings are blocked in strict mode; warning routes include uncertain crossings and require human review.",
             style = MaterialTheme.typography.bodySmall)
         RoutePlaceSearch("From", originQuery, vm.statewideOriginSearchResults, vm.statewideOrigin,
@@ -566,6 +579,16 @@ internal fun SyncScreen(vm: KavachViewModel, onStartNearby: () -> Unit) {
 @Composable
 internal fun FieldTasksScreen(vm: KavachViewModel, onRequestLocation: () -> Unit) {
     val demoEnabled = BuildConfig.DEMO_MODE
+    val fix = vm.fix
+    var fixAgeS by remember(fix?.elapsedRealtimeNanos) { mutableLongStateOf(fix?.ageS ?: 0L) }
+    LaunchedEffect(fix?.elapsedRealtimeNanos) {
+        val acquired = fix ?: return@LaunchedEffect
+        while (true) {
+            delay(1_000)
+            fixAgeS = acquired.ageS
+        }
+    }
+    val hasFreshFix = fix?.isFresh() == true
     Section("Responder identity") {
         Text("SYNTHETIC · competition demo", color = MaterialTheme.colorScheme.tertiary,
             fontWeight = FontWeight.SemiBold)
@@ -590,6 +613,7 @@ internal fun FieldTasksScreen(vm: KavachViewModel, onRequestLocation: () -> Unit
         val actions = vm.taskActions.filter { it.missionId == task.missionId }
         val ackSaved = actions.any { it.operation == "receipt:ACKNOWLEDGED" }
         val deliveredSaved = actions.any { it.operation == "receipt:DELIVERED" }
+        val deliveryKnown = deliveredSaved || task.state in setOf("DELIVERED", "READ", "ACKNOWLEDGED", "IN_PROGRESS", "SUBMITTED", "VERIFIED", "REJECTED")
         val submitted = actions.any { it.operation == "observation" } || task.state in setOf("SUBMITTED", "VERIFIED", "REJECTED", "EXPIRED")
         val sent = task.state in setOf("SENT", "FORWARDED", "DELIVERED", "READ", "ACKNOWLEDGED", "IN_PROGRESS")
         var observed by remember(task.missionId) { mutableStateOf("UNKNOWN") }
@@ -604,19 +628,22 @@ internal fun FieldTasksScreen(vm: KavachViewModel, onRequestLocation: () -> Unit
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
 
             Text("Receipt and acknowledgement", Modifier.padding(top = 10.dp), fontWeight = FontWeight.Medium)
-            Text("Record each action explicitly. Hub sync alone does not mean the responder received or acknowledged the task.",
+            Text("Delivery is recorded after this phone saves the assignment. Read and acknowledgement remain responder actions.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                listOf("DELIVERED", "READ", "ACKNOWLEDGED").forEach { type ->
-                    val saved = actions.any { it.operation == "receipt:$type" }
-                    val deliveryKnown = deliveredSaved || task.state in setOf("DELIVERED", "READ", "ACKNOWLEDGED", "IN_PROGRESS", "SUBMITTED", "VERIFIED", "REJECTED")
-                    val allowed = when (type) {
-                        "DELIVERED" -> sent && !deliveryKnown
-                        else -> sent && deliveryKnown
-                    }
-                    OutlinedButton(onClick = { vm.recordTaskReceipt(task.missionId, type) }, enabled = demoEnabled && allowed && !saved) {
-                        Text(if (saved) "$type · saved" else type, fontSize = 11.sp)
-                    }
+            if (deliveryKnown) Text(if (actions.any { it.operation == "receipt:DELIVERED" && !it.synced })
+                "DELIVERED · waiting for hub sync" else "DELIVERED · stored on this phone",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+                val readSaved = actions.any { it.operation == "receipt:READ" }
+                OutlinedButton(onClick = { vm.recordTaskReceipt(task.missionId, "READ") },
+                    enabled = demoEnabled && sent && deliveryKnown && !readSaved, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (readSaved) "READ · saved" else "Mark instruction as read", fontSize = 11.sp)
+                }
+                val type = "ACKNOWLEDGED"
+                val saved = actions.any { it.operation == "receipt:$type" }
+                OutlinedButton(onClick = { vm.recordTaskReceipt(task.missionId, type) },
+                    enabled = demoEnabled && sent && deliveryKnown && !saved, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (saved) "$type · saved" else type, fontSize = 11.sp, maxLines = 1)
                 }
             }
             if (!actions.all { it.synced }) {
@@ -631,12 +658,16 @@ internal fun FieldTasksScreen(vm: KavachViewModel, onRequestLocation: () -> Unit
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Observed crossing status", Modifier.padding(top = 8.dp), fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = onRequestLocation) { Text("Add GPS location") }
-                    vm.fix?.let { fix ->
-                        Text(if (fix.ageS <= 120) "±${fix.accuracyM.toInt()} m · ${fix.ageS}s old" else "GPS fix expired",
-                            style = MaterialTheme.typography.labelSmall)
-                    } ?: Text("Location required", style = MaterialTheme.typography.labelSmall)
+                    OutlinedButton(onClick = onRequestLocation, enabled = !vm.gpsRequestActive) {
+                        Text(if (vm.gpsRequestActive) "Acquiring GPS…" else "Add GPS location")
+                    }
+                    if (vm.gpsRequestActive) TextButton(onClick = vm::cancelFixRequest) { Text("Cancel") }
+                    Text(if (fix == null) "Location required" else if (hasFreshFix)
+                        "±${fix.accuracyM.toInt()} m · ${fixAgeS}s old" else "GPS fix expired",
+                        style = MaterialTheme.typography.labelSmall)
                 }
+                fix?.let { Text("GNSS captured ${it.capturedAtUtc} UTC", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("OPEN", "CLOSED", "UNKNOWN").forEach { option ->
                         FilterChip(selected = observed == option, onClick = { observed = option },
@@ -645,7 +676,6 @@ internal fun FieldTasksScreen(vm: KavachViewModel, onRequestLocation: () -> Unit
                 }
                 OutlinedTextField(value = notes, onValueChange = { notes = it.take(1000) },
                     label = { Text("Inspection notes") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
-                val hasFreshFix = vm.fix?.ageS?.let { it <= 120 } == true
                 Button(onClick = { vm.submitTaskInspection(task.missionId, observed, notes) },
                     enabled = demoEnabled && ackSaved && sent && notes.isNotBlank() && hasFreshFix,
                     modifier = Modifier.padding(top = 6.dp)) {

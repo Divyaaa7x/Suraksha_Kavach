@@ -95,18 +95,18 @@
     <h2>State and union territory reference boundaries</h2>
     <canvas id="india" aria-hidden="true"></canvas>
     <label>Selected state or union territory <select id="indiaState"></select></label>
-    <p class="muted">Telangana has the offline detail map. Route analysis is limited to the Medak / Kamareddy pilot graph.</p>
+    <p class="muted" id="regionCoverage">Loading installed map coverage…</p>
   </section>
 </details>
 <main>
   <section class="card">
-    <h2>Telangana · offline map</h2>
+    <h2 id="mapHeading">Telangana · offline map</h2>
     <div id="mapwrap">
-      <canvas id="map" tabindex="0" role="application" aria-label="Interactive Telangana road map" aria-describedby="mapHelp mapScaleText"></canvas>
+      <canvas id="map" tabindex="0" role="application" aria-label="Interactive regional road map" aria-describedby="mapHelp mapScaleText"></canvas>
       <div class="map-controls" role="group" aria-label="Map controls">
         <button id="zoomIn" type="button" aria-label="Zoom in">+</button>
         <button id="zoomOut" type="button" aria-label="Zoom out">−</button>
-        <button id="resetMap" type="button" aria-label="Fit Telangana map">⌂</button>
+        <button id="resetMap" type="button" aria-label="Fit selected map region">⌂</button>
       </div>
       <div class="attrib" id="mapAttrib">© OpenStreetMap contributors · ODbL</div>
       <article class="map-place-card" id="placeCard" hidden aria-live="polite">
@@ -123,7 +123,7 @@
     <label for="mapSearch">Search pilot crossings and mapped places</label>
     <input id="mapSearch" type="search" autocomplete="off" aria-controls="mapSearchResults" aria-expanded="false" placeholder="Search a settlement, facility, or crossing">
     <div id="mapSearchResults" class="map-search-results" role="group" aria-label="Map search results" hidden></div>
-    <p class="muted" id="mapSource" aria-live="polite">Loading offline Telangana map…</p>
+    <p class="muted" id="mapSource" aria-live="polite">Loading offline regional map…</p>
     <p class="muted" id="gver"></p>
   </section>
 
@@ -131,12 +131,12 @@
     <div class="card">
       <h2>Compare routes</h2>
       <label id="routeModeWrap" hidden>Network
-        <select id="routeMode"><option value="pilot">Pilot route graph</option><option value="statewide">Telangana OSM network</option></select></label>
+        <select id="routeMode"><option value="pilot">Pilot route graph</option><option value="statewide">Offline OSM network</option></select></label>
       <label>From <select id="origin"></select></label>
       <label>To <select id="dest"></select></label>
-      <label id="stateOriginWrap" hidden>Telangana origin
+      <label id="stateOriginWrap" hidden>Offline network origin
         <input id="stateOrigin" list="stateOriginOptions" autocomplete="off" placeholder="Search a place"><datalist id="stateOriginOptions"></datalist></label>
-      <label id="stateDestWrap" hidden>Telangana destination
+      <label id="stateDestWrap" hidden>Offline network destination
         <input id="stateDest" list="stateDestOptions" autocomplete="off" placeholder="Search a place"><datalist id="stateDestOptions"></datalist></label>
       <label>Vehicle class
         <select id="vehicle"><option>light</option><option>medium</option><option>heavy</option></select></label>
@@ -147,6 +147,25 @@
         <input id="scenario" placeholder="e.g. OSM-W123,OSM-W456"></label>
       <button id="go">Compute route</button>
       <pre id="routeOut">Press "Compute route".</pre>
+      <details id="coordinateDirections">
+        <summary>Coordinate directions</summary>
+        <label for="coordinateMode">Routing</label>
+        <select id="coordinateMode"><option value="offline">Offline · installed graph</option><option value="online">Online · OSRM driving</option></select>
+        <p class="muted" id="routeModeHelp">Routes snap to the installed graph and only work within its coverage. This route is not a flood-safety assessment.</p>
+        <p class="muted" id="onlinePrivacy" hidden>Online mode sends the origin and destination coordinates directly to <code>router.project-osrm.org</code>. This public demo service has no availability guarantee; use it fairly and wait at least one second between requests. Coordinates are not sent to the Kavach hub for this request.</p>
+        <label for="coordinateOrigin">Origin (latitude, longitude)</label>
+        <input id="coordinateOrigin" inputmode="decimal" autocomplete="off" placeholder="17.3850, 78.4867">
+        <button type="button" data-pick-route="origin">Pick origin on map</button>
+        <label for="coordinateDestination">Destination (latitude, longitude)</label>
+        <input id="coordinateDestination" inputmode="decimal" autocomplete="off" placeholder="17.4065, 78.4772">
+        <button type="button" data-pick-route="destination">Pick destination on map</button>
+        <label id="onlineConsentWrap" hidden><input id="onlineConsent" type="checkbox"> I agree to send these coordinates to router.project-osrm.org for this route.</label>
+        <button id="coordinateGo" type="button">Compute installed-graph route</button>
+        <label for="coordinateAlternative" id="coordinateAlternativeWrap" hidden>Route
+          <select id="coordinateAlternative"></select></label>
+        <div id="coordinateRouteOut" class="muted" role="status" aria-live="polite">Choose coordinates or pick points on the map.</div>
+        <ol id="onlineSteps" hidden></ol>
+      </details>
     </div>
     <div class="card" style="margin-top:12px">
       <h2>Isolated settlements (strict)</h2>
@@ -213,7 +232,8 @@ const ROAD_W = { motorway:3, trunk:3, primary:2.5, secondary:2, tertiary:1.6, un
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
-let G = null, F = null, INDIA = null, selectedState = 'IN-TG', ST = {}, exposureIds = new Set(), exposurePath = null, opsWarnings = [], view = {x:0, y:0, k:1}, bounds, roadPath = null, featurePaths = {}, offlinePaths = null, crossEdges = [], selected = null, routeEdges = new Set(), routeGeometry = null, statewidePlaceIndex = new Map(), offlineMap = null, mapTimer = null, mapRequest = 0, detailRequest = 0, cameraFrame = 0, selectedCoord = null;
+let G = null, F = null, INDIA = null, selectedState = 'IN-TG', ST = {}, exposureIds = new Set(), exposurePath = null, opsWarnings = [], view = {x:0, y:0, k:1}, bounds, roadPath = null, featurePaths = {}, offlinePaths = null, crossEdges = [], selected = null, routeEdges = new Set(), routeGeometry = null, statewidePlaceIndex = new Map(), offlineMap = null, mapTimer = null, mapRequest = 0, detailRequest = 0, cameraFrame = 0, selectedCoord = null, routePickTarget = null, coordinateRoutes = [], coordinateCoverage = 'installed graph only', coordinateCaveat = '';
+let onlineRoutes = [], lastOsrmRequestAt = -Infinity;
 const canvas = $('map'), ctx = canvas.getContext('2d');
 const indiaCanvas = $('india'), indiaCtx = indiaCanvas.getContext('2d');
 
@@ -235,6 +255,25 @@ function toXY(lat, lon) {
 function stateBounds() {
   const area = INDIA?.features.find(a => a.code === selectedState), coords = (area?.rings || []).flat();
   return coords.length ? {minLo:Math.min(...coords.map(p=>p[0])),maxLo:Math.max(...coords.map(p=>p[0])),minLa:Math.min(...coords.map(p=>p[1])),maxLa:Math.max(...coords.map(p=>p[1]))} : bboxOf(G.nodes);
+}
+
+function regionLabel(codes, names) {
+  const values = Array.isArray(names) && names.length ? names : (codes || []).map(code => INDIA?.features.find(area => area.code === code)?.name || code);
+  return values.join(' + ');
+}
+
+function updateRegionLabels() {
+  const selected = INDIA?.features.find(area => area.code === selectedState)?.name || selectedState;
+  const mapAvailable = (G?.offline_map_regions || []).includes(selectedState);
+  $('indiaSelection').textContent = `${selected} · ${mapAvailable ? 'offline map installed' : 'reference only'}`;
+  $('regionCoverage').textContent = `Offline map: ${regionLabel(G?.offline_map_regions, G?.offline_map_region_names) || 'none'}. Routes: ${regionLabel(G?.statewide_route_regions, G?.statewide_route_region_names) || 'pilot graph only'}.`;
+  $('mapHeading').textContent = `${selected} · ${mapAvailable ? 'offline map' : 'reference map'}`;
+  $('map').setAttribute('aria-label', `Interactive ${selected} road map`);
+  $('resetMap').setAttribute('aria-label', `Fit ${selected} map`);
+  const routeCoverage = regionLabel(G?.statewide_route_regions, G?.statewide_route_region_names);
+  $('routeMode').options[1].textContent = routeCoverage ? `${routeCoverage} OSM network` : 'Offline OSM network';
+  $('stateOriginWrap').childNodes[0].textContent = `${routeCoverage || 'Offline network'} origin`;
+  $('stateDestWrap').childNodes[0].textContent = `${routeCoverage || 'Offline network'} destination`;
 }
 
 function fit() {
@@ -494,11 +533,11 @@ function setIndiaOverview(data) {
   INDIA = data;
   $('indiaState').innerHTML = data.features.map(a => `<option value="${esc(a.code)}">${esc(a.name)}</option>`).join('');
   $('indiaState').value = selectedState;
-  $('indiaSelection').textContent = `${data.features.find(a => a.code === selectedState)?.name || selectedState} selected`;
+  updateRegionLabels();
   $('indiaPanel').addEventListener('toggle', () => { if ($('indiaPanel').open) drawIndia(); });
   $('indiaState').addEventListener('change', () => {
     selectedState = $('indiaState').value;
-    $('indiaSelection').textContent = `${data.features.find(a => a.code === selectedState)?.name || selectedState} selected`;
+    updateRegionLabels();
     bounds=stateBounds(); fit(); drawIndia(); draw();
   });
   drawIndia();
@@ -574,6 +613,13 @@ canvas.addEventListener('pointerup', (ev) => {
   const wasDrag = moved; drag = null;
   if (wasDrag) return;
   const r = canvas.getBoundingClientRect();
+  if (routePickTarget) {
+    const [x,y] = [(ev.clientX-r.left-view.x)/view.k,(ev.clientY-r.top-view.y)/view.k];
+    const cy=(bounds.minLa+bounds.maxLa)/2,cx=(bounds.minLo+bounds.maxLo)/2;
+    const point=[cy-y,cx+x/Math.cos(cy*Math.PI/180)];
+    $(`coordinate${routePickTarget[0].toUpperCase()}${routePickTarget.slice(1)}`).value=point.map(v=>v.toFixed(6)).join(', ');
+    routePickTarget=null; canvas.removeAttribute('aria-description'); $('coordinateRouteOut').textContent='Map point selected. Add the other point and compute a route.'; return;
+  }
   const id = nearestCrossing(ev.clientX - r.left, ev.clientY - r.top);
   if (id) showDetail(id);
 });
@@ -635,13 +681,13 @@ function bboxOf(nodes) {
 
 function scheduleOfflineMap(){clearTimeout(mapTimer);mapTimer=setTimeout(loadOfflineMap,180);}
 async function loadOfflineMap(){
-  if(selectedState!=='IN-TG'||!INDIA){offlineMap=null;$('mapSource').textContent='No local road detail is installed for this selection.';draw();return;}
+  if(!(G?.offline_map_regions||[]).includes(selectedState)||!INDIA){offlineMap=null;$('mapSource').textContent='No local road detail is installed for this selection.';draw();return;}
   const w=canvas.clientWidth,h=canvas.clientHeight,corners=[[0,0],[w,h]].map(([x,y])=>{const [px,py]=[(x-view.x)/view.k,(y-view.y)/view.k],cy=(bounds.minLa+bounds.maxLa)/2,cx=(bounds.minLo+bounds.maxLo)/2;return[cx+px/Math.cos(cy*Math.PI/180),cy-py];});
-  const west=Math.max(76.9,Math.min(...corners.map(p=>p[0]))),east=Math.min(82.1,Math.max(...corners.map(p=>p[0]))),south=Math.max(15.4,Math.min(...corners.map(p=>p[1]))),north=Math.min(20.4,Math.max(...corners.map(p=>p[1])));
+  const west=Math.max(74,Math.min(...corners.map(p=>p[0]))),east=Math.min(86,Math.max(...corners.map(p=>p[0]))),south=Math.max(7,Math.min(...corners.map(p=>p[1]))),north=Math.min(24,Math.max(...corners.map(p=>p[1])));
   if(east<=west||north<=south)return;
   const zoom=Math.max(6,Math.min(16,Math.round(6+Math.log2(Math.max(view.k,1)/180)))),seq=++mapRequest;
-  try{const q=new URLSearchParams({west,south,east,north,zoom});const data=await j('/v1/offline-map?'+q);if(seq===mapRequest){offlinePaths=buildOfflinePaths(data);offlineMap=data;$('mapSource').textContent=offlineMap.source+' · statewide map';draw();}}
-  catch(err){if(seq===mapRequest){$('mapSource').textContent='Telangana offline map unavailable: '+err.message;draw();}}
+  try{const q=new URLSearchParams({west,south,east,north,zoom});const data=await j('/v1/offline-map?'+q);if(seq===mapRequest){offlinePaths=buildOfflinePaths(data);offlineMap=data;$('mapSource').textContent=offlineMap.source+' · '+(INDIA.features.find(a=>a.code===selectedState)?.name||'regional')+' offline map';draw();}}
+  catch(err){if(seq===mapRequest){$('mapSource').textContent='Offline regional map unavailable: '+err.message;draw();}}
 }
 
 async function refreshStatus(scenario) {
@@ -729,10 +775,12 @@ async function refreshExposure(warningId) {
 function renderMissions(missions) {
   if (!missions.length) { $('opsMissions').textContent = 'No missions created.'; return; }
   $('opsMissions').innerHTML = missions.map(m => {
-    const receipts = (m.receipts || []).map(r => `${esc(r.receipt_type)}${r.receipt_type === 'ACKNOWLEDGED' ? ' · human acknowledgement' : r.receipt_type === 'DELIVERED' ? ' · device delivery receipt' : ''} · ${esc(r.responder_id)} · ${esc(r.received_at)}`).join('<br>') || 'No responder receipt recorded.';
+    const receiptLabels = {FORWARDED:'transport forwarded',DELIVERED:'stored on responder device',READ:'opened by responder',ACKNOWLEDGED:'human acknowledgement'};
+    const receipts = (m.receipts || []).map(r => `${esc(r.receipt_type)} · ${receiptLabels[r.receipt_type] || 'receipt'} · ${esc(r.responder_id)} · ${esc(r.received_at)}`).join('<br>') || 'No responder receipt recorded.';
+    const deliveryNote = m.state === 'SENT' ? 'Hub marked SENT; transport forwarding and device delivery are not yet confirmed.' : '';
     const canQueue = m.state === 'CREATED';
     const canSend = m.state === 'QUEUED';
-    return `<article class="ops-item"><h3>${esc(m.crossing_id)} · <span class="ops-state">${esc(m.state)}</span></h3><p>Mission ${esc(m.mission_id)} · squad ${esc(m.squad_id)} · priority ${esc(m.priority)} · ${m.warning_id ? `warning ${esc(m.warning_id)}` : 'no linked warning'}</p><p class="muted">Created ${esc(m.created_at)}<br>${receipts}</p>${canQueue ? `<button type="button" data-queue="${esc(m.mission_id)}">Queue instruction</button>` : ''}${canSend ? `<button type="button" data-send="${esc(m.mission_id)}">Send instruction to transport</button>` : ''}</article>`;
+    return `<article class="ops-item"><h3>${esc(m.crossing_id)} · <span class="ops-state">${esc(m.state)}</span></h3><p>Mission ${esc(m.mission_id)} · squad ${esc(m.squad_id)} · priority ${esc(m.priority)} · ${m.warning_id ? `warning ${esc(m.warning_id)}` : 'no linked warning'}</p><p class="muted">Created ${esc(m.created_at)}${deliveryNote ? `<br>${deliveryNote}` : ''}<br>${receipts}</p>${canQueue ? `<button type="button" data-queue="${esc(m.mission_id)}">Queue instruction</button>` : ''}${canSend ? `<button type="button" data-send="${esc(m.mission_id)}">Send instruction to transport</button>` : ''}</article>`;
   }).join('');
   document.querySelectorAll('[data-queue]').forEach(b => b.addEventListener('click', () => queueMission(b.dataset.queue)));
   document.querySelectorAll('[data-send]').forEach(b => b.addEventListener('click', () => transitionMission(b.dataset.send,'SENT')));
@@ -958,6 +1006,93 @@ $('go').onclick = async () => {
     $('routeOut').textContent = `Route request failed: ${err.message}`;
   } finally { $('go').disabled = false; }
 };
+
+document.querySelectorAll('[data-pick-route]').forEach(button => button.addEventListener('click', () => {
+  routePickTarget=button.dataset.pickRoute; $('coordinateRouteOut').textContent=`Click the map to set the ${routePickTarget}.`;
+  canvas.focus(); canvas.setAttribute('aria-description',`Click the map to choose directions ${routePickTarget}.`);
+}));
+
+function showCoordinateRoute(index=0) {
+  const route=coordinateRoutes[index];
+  if(!route) return;
+  routeGeometry=route.geometry; routeEdges=new Set(); fitGeometry(routeGeometry); draw();
+  $('coordinateRouteOut').textContent=`${(Number(route.distance_m)/1000).toFixed(1)} km · class-speed estimate ${Math.round(Number(route.travel_time_s)/60)} min · Coverage: ${coordinateCoverage}. ${route.caveat||coordinateCaveat||'Candidate route only; inspect conditions.'}`;
+}
+function fitGeometry(points) {
+  const projected=points.map(([lat,lon])=>toXY(lat,lon)),xs=projected.map(p=>p[0]),ys=projected.map(p=>p[1]);
+  const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys),rw=Math.max(x1-x0,.001),rh=Math.max(y1-y0,.001);
+  const k=Math.min(canvas.clientWidth/rw,canvas.clientHeight/rh)*.72;
+  moveCamera({k,x:canvas.clientWidth/2-(x0+x1)/2*k,y:canvas.clientHeight/2-(y0+y1)/2*k});
+}
+function parseCoordinate(id) {
+  const values=$(id).value.split(',').map(v=>Number(v.trim()));
+  if(values.length!==2||!values.every(Number.isFinite)||Math.abs(values[0])>90||Math.abs(values[1])>180)throw new Error('Enter valid latitude, longitude coordinates.');
+  return {lat:values[0],lon:values[1]};
+}
+function showOnlineRoute(index=0) {
+  const route=onlineRoutes[index];
+  if(!route) return;
+  routeGeometry=route.geometry.coordinates.map(([lon,lat])=>[lat,lon]); routeEdges=new Set(); fitGeometry(routeGeometry); draw();
+  const steps=(route.legs||[]).flatMap(leg=>leg.steps||[]);
+  $('onlineSteps').innerHTML=steps.map(step=>{
+    const m=step.maneuver||{}, type=String(m.type||'continue').replaceAll('_',' '), modifier=m.modifier?` ${String(m.modifier).replaceAll('_',' ')}`:'', name=step.name?` onto ${esc(step.name)}`:'';
+    const action=type==='depart'?'Start':type==='arrive'?'Arrive at destination':`${type}${modifier}`;
+    return `<li>${action}${name} · ${(Number(step.distance)/1000).toFixed(2)} km</li>`;
+  }).join('');
+  $('onlineSteps').hidden=steps.length===0;
+  $('coordinateRouteOut').textContent=`OSRM driving · ${(Number(route.distance)/1000).toFixed(1)} km · ${Math.round(Number(route.duration)/60)} min estimate · sent directly to router.project-osrm.org.`;
+}
+async function computeOnlineRoute() {
+  if(!$('onlineConsent').checked){$('coordinateRouteOut').textContent='Check the consent box before sending coordinates to router.project-osrm.org.';return;}
+  let origin,destination;
+  try{origin=parseCoordinate('coordinateOrigin');destination=parseCoordinate('coordinateDestination');}
+  catch(error){$('coordinateRouteOut').textContent=error.message;return;}
+  const wait=Math.max(0,1025-(performance.now()-lastOsrmRequestAt));
+  $('coordinateGo').disabled=true;
+  if(wait) $('coordinateRouteOut').textContent='Waiting to respect the one-request-per-second limit…';
+  try{
+    if(wait) await new Promise(resolve=>setTimeout(resolve,wait));
+    lastOsrmRequestAt=performance.now();
+    $('coordinateRouteOut').textContent='Requesting online driving directions…';
+    const coords=`${origin.lon},${origin.lat};${destination.lon},${destination.lat}`;
+    const url=`https://router.project-osrm.org/route/v1/driving/${coords}?alternatives=2&steps=true&overview=full&geometries=geojson`;
+    const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),12000);
+    let response,data;
+    try{response=await fetch(url,{signal:controller.signal,headers:{Accept:'application/json'}});if(!response.ok)throw new Error(`OSRM returned HTTP ${response.status}.`);data=await response.json();}finally{clearTimeout(timer);}
+    if(data.code!=='Ok'||!Array.isArray(data.routes)||!data.routes.length)throw new Error(data.message||'OSRM found no driving route.');
+    onlineRoutes=data.routes.slice(0,2);
+    if(onlineRoutes.some(r=>!Array.isArray(r.geometry?.coordinates)||r.geometry.coordinates.length<2||r.geometry.coordinates.some(p=>!Array.isArray(p)||p.length<2||!p.slice(0,2).every(Number.isFinite))))throw new Error('OSRM returned invalid route geometry.');
+    coordinateRoutes=[];
+    $('coordinateAlternative').innerHTML=onlineRoutes.map((r,i)=>`<option value="${i}">Route ${i+1} · ${(Number(r.distance)/1000).toFixed(1)} km · ${Math.round(Number(r.duration)/60)} min</option>`).join('');
+    $('coordinateAlternativeWrap').hidden=onlineRoutes.length<2; showOnlineRoute(0);
+  }catch(error){onlineRoutes=[];routeGeometry=null;routeEdges=new Set();draw();$('coordinateAlternativeWrap').hidden=true;$('onlineSteps').hidden=true;$('coordinateRouteOut').textContent=error.name==='AbortError'?'Online directions timed out. Check your connection and try again.':`Online directions unavailable: ${error.message}`;}
+  finally{$('coordinateGo').disabled=false;}
+}
+$('coordinateAlternative').addEventListener('change',()=>{
+  if($('coordinateMode').value==='online')showOnlineRoute(Number($('coordinateAlternative').value));
+  else showCoordinateRoute(Number($('coordinateAlternative').value));
+});
+$('coordinateMode').addEventListener('change',()=>{
+  const online=$('coordinateMode').value==='online';
+  $('onlinePrivacy').hidden=!online; $('onlineConsentWrap').hidden=!online;
+  $('coordinateGo').textContent=online?'Get online driving directions':'Compute installed-graph route';
+  $('routeModeHelp').textContent=online?'Online driving route; road conditions and access are not verified.':'Routes snap to the installed graph and only work within its coverage. This route is not a flood-safety assessment.';
+  onlineRoutes=[]; $('onlineSteps').hidden=true; $('coordinateAlternativeWrap').hidden=true; routeGeometry=null; routeEdges=new Set(); draw();
+  $('coordinateRouteOut').textContent='Choose coordinates or pick points on the map.';
+});
+$('coordinateGo').addEventListener('click',async()=>{
+  if($('coordinateMode').value==='online'){await computeOnlineRoute();return;}
+  $('coordinateGo').disabled=true; $('coordinateRouteOut').textContent='Computing installed-graph route…';
+  try{
+    const result=await j('/v1/routes/coordinates',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({origin:parseCoordinate('coordinateOrigin'),destination:parseCoordinate('coordinateDestination'),vehicle:$('vehicle').value,policy:$('policy').value,alternatives:2})});
+    coordinateRoutes=result.routes||[]; onlineRoutes=[]; coordinateCoverage=result.coverage||'installed graph only'; coordinateCaveat=result.caveat||''; routeEdges=new Set(); $('onlineSteps').hidden=true;
+    if(!coordinateRoutes.length)throw new Error(`${result.result||'No route'}${result.coverage?` · ${result.coverage}`:''}`);
+    $('coordinateAlternative').innerHTML=coordinateRoutes.map((r,i)=>`<option value="${i}">Route ${i+1} · ${(Number(r.distance_m)/1000).toFixed(1)} km · ${Math.round(Number(r.travel_time_s)/60)} min</option>`).join('');
+    $('coordinateAlternativeWrap').hidden=coordinateRoutes.length<2;
+    showCoordinateRoute(0);
+  }catch(error){coordinateRoutes=[];routeGeometry=null;routeEdges=new Set();draw();$('coordinateAlternativeWrap').hidden=true;$('coordinateRouteOut').textContent=`Coordinate route unavailable: ${error.message}`;}
+  finally{$('coordinateGo').disabled=false;}
+});
 
 for (const [inputId, listId] of [['stateOrigin','stateOriginOptions'],['stateDest','stateDestOptions']]) {
   let lookup = 0;

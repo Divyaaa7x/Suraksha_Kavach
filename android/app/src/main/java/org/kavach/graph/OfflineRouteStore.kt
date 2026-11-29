@@ -4,12 +4,26 @@ import android.database.sqlite.SQLiteDatabase
 import java.io.File
 import java.util.PriorityQueue
 import android.os.SystemClock
+import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 data class OfflineRoutePlace(val id: Long, val name: String, val kind: String, val nodeId: Long?)
+
+data class OfflineCoordinateRoute(
+    val result: String,
+    val path: List<String>,
+    val edges: List<String>,
+    val travelTimeS: Double?,
+    val distanceM: Double?,
+    val coordinates: List<Pair<Double, Double>>,
+    val originSnapDistanceM: Double?,
+    val destinationSnapDistanceM: Double?,
+    val uncertain: List<Excluded>,
+    val caveat: String,
+)
 
 internal enum class RouteCrossingDisposition { OPEN, BLOCK, UNCERTAIN }
 
@@ -32,6 +46,42 @@ internal fun routeHeuristicSeconds(lat1: Double, lon1: Double, lat2: Double, lon
     val h = sin(dp / 2) * sin(dp / 2) + cos(p1) * cos(p2) * sin(dl / 2) * sin(dl / 2)
     val distance = 2 * 6_371_000.0 * asin(sqrt(h.coerceIn(0.0, 1.0)))
     return distance / (speedKmh / 3.6)
+}
+
+internal data class SegmentProjection(val fraction: Double, val lat: Double, val lon: Double, val distanceM: Double)
+
+/** Project a coordinate onto a road segment using a local metric plane. */
+internal fun projectToRouteSegment(lat: Double, lon: Double, aLat: Double, aLon: Double,
+                                   bLat: Double, bLon: Double): SegmentProjection {
+    val scaleY = Math.PI / 180.0 * 6_371_000.0
+    val scaleX = scaleY * cos(Math.toRadians(lat))
+    val ax = (aLon - lon) * scaleX
+    val ay = (aLat - lat) * scaleY
+    val bx = (bLon - lon) * scaleX
+    val by = (bLat - lat) * scaleY
+    val dx = bx - ax
+    val dy = by - ay
+    val denominator = dx * dx + dy * dy
+    val fraction = if (denominator == 0.0) 0.0 else (-(ax * dx + ay * dy) / denominator).coerceIn(0.0, 1.0)
+    val projectedLat = aLat + fraction * (bLat - aLat)
+    val projectedLon = aLon + fraction * (bLon - aLon)
+    val px = ax + fraction * dx
+    val py = ay + fraction * dy
+    return SegmentProjection(fraction, projectedLat, projectedLon, sqrt(px * px + py * py))
+}
+
+internal data class PartialAccess(val nodeId: Long, val fraction: Double, val forward: Boolean)
+
+/** Return reachable endpoint partials for travel from a snapped point or toward one. */
+internal fun segmentPartials(u: Long, v: Long, fraction: Double, oneway: Int,
+                             fromPoint: Boolean): List<PartialAccess> = buildList {
+    if (fromPoint) {
+        if (oneway != -1) add(PartialAccess(v, 1.0 - fraction, true))
+        if (oneway != 1) add(PartialAccess(u, fraction, false))
+    } else {
+        if (oneway != -1) add(PartialAccess(u, fraction, true))
+        if (oneway != 1) add(PartialAccess(v, 1.0 - fraction, false))
+    }
 }
 
 /** Reads the separately hash-verified OSM route database. OSM crossing tags never imply passability. */
@@ -149,6 +199,224 @@ class OfflineRouteStore(private val file: File) {
             db.close()
         }
     }
+
+    /** Route arbitrary latitude/longitude points over the installed Telangana road graph. */
+    fun routeCoordinates(originLat: Double, originLon: Double, destinationLat: Double, destinationLon: Double,
+                         vehicle: String, policy: String, statuses: Map<String, String>,
+                         maxSnapM: Double = 500.0): OfflineCoordinateRoute {
+        require(originLat.isFinite() && originLat in -90.0..90.0 && originLon.isFinite() && originLon in -180.0..180.0)
+        require(destinationLat.isFinite() && destinationLat in -90.0..90.0 && destinationLon.isFinite() && destinationLon in -180.0..180.0)
+        require(vehicle in VEHICLES) { "Unsupported vehicle class" }
+        require(policy == Policy.STRICT || policy == Policy.UNVERIFIED_WARNING) { "Unsupported route policy" }
+        require(maxSnapM.isFinite() && maxSnapM in 0.0..5_000.0) { "Snap distance must be 0–5000 metres" }
+
+        val db = open()
+        try {
+            val origin = nearestSegment(db, originLat, originLon, maxSnapM, vehicle, policy, statuses)
+                ?: return coordinateFailure("ORIGIN_OUTSIDE_COVERAGE",
+                    "Origin is outside the installed road graph or too far from an eligible road.")
+            val destination = nearestSegment(db, destinationLat, destinationLon, maxSnapM, vehicle, policy, statuses)
+                ?: return coordinateFailure("DESTINATION_OUTSIDE_COVERAGE",
+                    "Destination is outside the installed road graph or too far from an eligible road.")
+
+            val origins = segmentPartials(origin.u, origin.v, origin.fraction, origin.oneway, fromPoint = true)
+                .filter { canUseRouteEdge(origin.vehicleMask, vehicle, origin.oneway, it.forward) }
+            val goals = segmentPartials(destination.u, destination.v, destination.fraction, destination.oneway, fromPoint = false)
+                .filter { canUseRouteEdge(destination.vehicleMask, vehicle, destination.oneway, it.forward) }
+            if (origins.isEmpty() || goals.isEmpty()) return coordinateFailure("NO_VERIFIED_ROUTE",
+                "No route satisfies the road direction, vehicle and crossing policy.")
+
+            val best = HashMap<Long, Double>()
+            val previous = HashMap<Long, Previous>()
+            val startByNode = HashMap<Long, PartialAccess>()
+            val excluded = linkedMapOf<String, Excluded>()
+            val uncertainEdges = linkedMapOf<String, Excluded>()
+            val destinationCosts = goals.associate { it.nodeId to it.fraction * destination.edgeTravelTimeS }
+            val maximumSpeed = MAX_ROUTE_SPEED_KMH
+            val queue = PriorityQueue<QueueNode>(compareBy<QueueNode> { it.estimate }.thenBy { it.cost }.thenBy { it.id })
+            val targetLat = destination.lat
+            val targetLon = destination.lon
+            origins.forEach { partial ->
+                val cost = partial.fraction * origin.edgeTravelTimeS
+                if (cost < (best[partial.nodeId] ?: Double.POSITIVE_INFINITY)) {
+                    best[partial.nodeId] = cost
+                    startByNode[partial.nodeId] = partial
+                    val at = nodeCoordinates(db, partial.nodeId) ?: return@forEach
+                    queue.add(QueueNode(routeHeuristicSeconds(at.first, at.second, targetLat, targetLon, maximumSpeed),
+                        cost, partial.nodeId))
+                }
+            }
+            val startedAt = SystemClock.elapsedRealtime()
+            var expanded = 0
+            var bestCost = Double.POSITIVE_INFINITY
+            var terminalNode: Long? = null
+            var direct = false
+            val sameEdgeDirect = if (origin.edgeId == destination.edgeId) {
+                val delta = destination.fraction - origin.fraction
+                val seconds = when {
+                    delta >= 0 && canUseRouteEdge(origin.vehicleMask, vehicle, origin.oneway, true) -> delta * origin.edgeTravelTimeS
+                    delta < 0 && canUseRouteEdge(origin.vehicleMask, vehicle, origin.oneway, false) -> -delta * origin.edgeTravelTimeS
+                    else -> Double.POSITIVE_INFINITY
+                }
+                seconds.takeIf { it.isFinite() }
+            } else null
+            if (sameEdgeDirect != null) { bestCost = sameEdgeDirect; direct = true }
+
+            while (queue.isNotEmpty()) {
+                if ((queue.peek()?.estimate ?: break) >= bestCost) break
+                val (_, cost, node) = queue.remove()
+                if (cost != best[node]) continue
+                val terminal = destinationCosts[node]
+                if (terminal != null && cost + terminal < bestCost) {
+                    bestCost = cost + terminal
+                    terminalNode = node
+                    direct = false
+                }
+                if (++expanded > MAX_EXPANSIONS || SystemClock.elapsedRealtime() - startedAt > MAX_SEARCH_MILLIS) {
+                    return coordinateFailure("SEARCH_LIMIT",
+                        "Search reached its safe time or work limit. No route result was produced; try a closer destination.")
+                }
+                visit(db, "e.u=?", node, reverse = false, vehicle, policy, statuses, excluded) { next, edge, seconds, crossingId, status, lat, lon ->
+                    relax(node, next, edge, seconds, crossingId, status, lat, lon, targetLat to targetLon,
+                        maximumSpeed, cost, best, previous, queue)
+                }
+                visit(db, "e.v=?", node, reverse = true, vehicle, policy, statuses, excluded) { next, edge, seconds, crossingId, status, lat, lon ->
+                    relax(node, next, edge, seconds, crossingId, status, lat, lon, targetLat to targetLon,
+                        maximumSpeed, cost, best, previous, queue)
+                }
+            }
+            if (bestCost == Double.POSITIVE_INFINITY) return coordinateFailure(
+                if (policy == Policy.STRICT) "NO_VERIFIED_ROUTE" else "NO_ROUTE",
+                "No road route satisfies the direction, vehicle and crossing policy.")
+
+            val routeNodes = ArrayList<Long>()
+            val routeEdges = ArrayList<String>()
+            var networkEdges = emptyList<String>()
+            if (!direct) {
+                var node = requireNotNull(terminalNode)
+                routeNodes.add(node)
+                while (node !in startByNode) {
+                    val step = previous[node] ?: error("Coordinate route predecessor chain is incomplete")
+                    routeEdges.add(step.edgeId)
+                    node = step.from
+                    routeNodes.add(node)
+                }
+                routeNodes.reverse()
+                routeEdges.reverse()
+                networkEdges = routeEdges.toList()
+                val startEdge = origin.edgeId
+                if (startEdge !in routeEdges) routeEdges.add(0, startEdge)
+                if (destination.edgeId !in routeEdges) routeEdges.add(destination.edgeId)
+            } else {
+                routeEdges.add(origin.edgeId)
+            }
+            routeEdges.forEach { edgeId ->
+                val crossingId = crossingForEdge(db, edgeId) ?: return@forEach
+                val status = statuses[crossingId] ?: Status.UNKNOWN
+                if (status != Status.VERIFIED_OPEN) uncertainEdges.putIfAbsent(edgeId,
+                    Excluded(edgeId, crossingId, "unverified ($status): included with warning"))
+            }
+
+            val originPartial = if (direct) 0.0 else origin.lengthM * startByNode[routeNodes.first()]!!.fraction
+            val destinationPartial = if (direct) 0.0 else destination.lengthM *
+                (destinationCosts[requireNotNull(terminalNode)]!! / destination.edgeTravelTimeS)
+            val geometry = ArrayList<Pair<Double, Double>>()
+            geometry.add(origin.lat to origin.lon)
+            routeNodes.forEach { id -> nodeCoordinates(db, id)?.let { if (geometry.last() != it) geometry.add(it) } }
+            if (geometry.last() != (destination.lat to destination.lon)) geometry.add(destination.lat to destination.lon)
+            val distance = if (direct) {
+                abs(destination.fraction - origin.fraction) * origin.lengthM
+            } else {
+                originPartial + networkEdges.sumOf { edgeLength(db, it) } + destinationPartial
+            }
+            val caveat = buildString {
+                append("Candidate follows the installed Telangana road graph. Estimated time uses OSM road-class speeds; ")
+                append("no live traffic or turn-by-turn maneuver data is included. OSM completeness and structural safety are unverified; this is not navigation guidance.")
+                if (uncertainEdges.isNotEmpty()) append(" Candidate includes unverified crossing segments.")
+            }
+            return OfflineCoordinateRoute("ROUTE_CANDIDATE", routeNodes.map(Long::toString), routeEdges.distinct(),
+                bestCost, distance, geometry, origin.distanceM, destination.distanceM,
+                uncertainEdges.values.take(MAX_RECORDED_EDGES).toList(), caveat)
+        } finally {
+            db.close()
+        }
+    }
+
+    private data class Snap(val edgeId: String, val wayId: Long, val segmentIndex: Int, val u: Long, val v: Long,
+                            val uLat: Double, val uLon: Double, val vLat: Double, val vLon: Double,
+                            val fraction: Double, val lat: Double, val lon: Double, val distanceM: Double,
+                            val lengthM: Double, val edgeTravelTimeS: Double, val oneway: Int,
+                            val vehicleMask: Int, val crossingId: String?)
+
+    private fun nearestSegment(db: SQLiteDatabase, lat: Double, lon: Double, maxSnapM: Double,
+                                vehicle: String, policy: String, statuses: Map<String, String>): Snap? {
+        val cells = kotlin.math.ceil(maxSnapM / 1_000.0).toInt() + 1 // route_node_cells uses 0.01° (~1.1 km) cells
+        val x = kotlin.math.floor(lon / 0.01).toInt()
+        val y = kotlin.math.floor(lat / 0.01).toInt()
+        val sql = "SELECT DISTINCT e.way_id,e.segment_index,e.u,e.v,e.length_m,e.speed_kmh,e.oneway,e.vehicle_mask,e.crossing_way_id," +
+            "u.lat,u.lon,v.lat,v.lon FROM route_edges e " +
+            "JOIN route_nodes u ON u.osm_id=e.u JOIN route_nodes v ON v.osm_id=e.v " +
+            "WHERE e.u IN (SELECT osm_id FROM route_node_cells WHERE cell_x BETWEEN ? AND ? AND cell_y BETWEEN ? AND ?) " +
+            "OR e.v IN (SELECT osm_id FROM route_node_cells WHERE cell_x BETWEEN ? AND ? AND cell_y BETWEEN ? AND ?)"
+        val bounds = arrayOf((x - cells).toString(), (x + cells).toString(),
+            (y - cells).toString(), (y + cells).toString())
+        val hasEdgeCells = db.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='route_edge_cells'", null,
+        ).use { it.moveToFirst() }
+        val candidateSql = if (hasEdgeCells) sql +
+            " OR EXISTS (SELECT 1 FROM route_edge_cells s WHERE s.way_id=e.way_id AND " +
+            "s.segment_index=e.segment_index AND s.cell_x BETWEEN ? AND ? AND s.cell_y BETWEEN ? AND ?)" else sql
+        val args = if (hasEdgeCells) bounds + bounds + bounds else bounds + bounds
+        var nearest: Snap? = null
+        db.rawQuery(candidateSql, args).use { rows ->
+            while (rows.moveToNext()) {
+                val way = rows.getLong(0)
+                val segment = rows.getInt(1)
+                val u = rows.getLong(2)
+                val v = rows.getLong(3)
+                val length = rows.getDouble(4)
+                val speed = rows.getDouble(5)
+                val oneway = rows.getInt(6)
+                val mask = rows.getInt(7)
+                if (!length.isFinite() || length <= 0 || !speed.isFinite() || speed <= 0 || speed > MAX_ROUTE_SPEED_KMH ||
+                    (mask and vehicleBit(vehicle)) == 0 || (!canUseRouteEdge(mask, vehicle, oneway, true) &&
+                        !canUseRouteEdge(mask, vehicle, oneway, false))) continue
+                val crossingId = if (rows.isNull(8)) null else "OSM-W${rows.getLong(8)}"
+                if (crossingId != null && crossingDisposition(statuses[crossingId] ?: Status.UNKNOWN, policy) == RouteCrossingDisposition.BLOCK) continue
+                val uLat = rows.getDouble(9); val uLon = rows.getDouble(10)
+                val vLat = rows.getDouble(11); val vLon = rows.getDouble(12)
+                val projection = projectToRouteSegment(lat, lon, uLat, uLon, vLat, vLon)
+                if (projection.distanceM > maxSnapM) continue
+                if (nearest == null || projection.distanceM < nearest.distanceM) {
+                    nearest = Snap("R$way.$segment", way, segment, u, v, uLat, uLon, vLat, vLon,
+                        projection.fraction, projection.lat, projection.lon, projection.distanceM,
+                        length, length / speed * 3.6, oneway, mask, crossingId)
+                }
+            }
+        }
+        return nearest
+    }
+
+    private fun vehicleBit(vehicle: String) = when (vehicle) { "light" -> 1; "medium" -> 2; else -> 4 }
+
+    private fun edgeLength(db: SQLiteDatabase, edgeId: String): Double {
+        val parts = edgeId.removePrefix("R").split('.')
+        if (parts.size != 2) return 0.0
+        return db.rawQuery("SELECT length_m FROM route_edges WHERE way_id=? AND segment_index=?",
+            arrayOf(parts[0], parts[1])).use { if (it.moveToFirst()) it.getDouble(0) else 0.0 }
+    }
+
+    private fun crossingForEdge(db: SQLiteDatabase, edgeId: String): String? {
+        val parts = edgeId.removePrefix("R").split('.')
+        if (parts.size != 2) return null
+        return db.rawQuery("SELECT crossing_way_id FROM route_edges WHERE way_id=? AND segment_index=?",
+            arrayOf(parts[0], parts[1])).use {
+            if (!it.moveToFirst() || it.isNull(0)) null else "OSM-W${it.getLong(0)}"
+        }
+    }
+
+    private fun coordinateFailure(result: String, caveat: String) = OfflineCoordinateRoute(
+        result, emptyList(), emptyList(), null, null, emptyList(), null, null, emptyList(), caveat)
 
     private data class Previous(val from: Long, val edgeId: String, val crossingId: String?, val status: String?)
 

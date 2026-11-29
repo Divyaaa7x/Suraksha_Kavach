@@ -29,6 +29,16 @@ class PackLoaderTest {
                 .toByteArray(),
         )
         assertEquals(OfflineMapMetadata(hash, hash, 100, hash, hash, 200), metadata)
+        val combined = PackLoader.parseOfflineMap(
+            """{"archive_sha256":"$hash","database_sha256":"$hash","database_bytes":100,"region_codes":["IN-TG","IN-AP"],"region_names":["Telangana","Andhra Pradesh"],"routes_archive_sha256":"$hash","routes_database_sha256":"$hash","routes_database_bytes":200}"""
+                .toByteArray(),
+        )
+        assertEquals(listOf("IN-TG", "IN-AP"), combined.regionCodes)
+        assertEquals(listOf("Telangana", "Andhra Pradesh"), combined.regionNames)
+        assertEquals("maps/tg-ap-map.mapdata", combined.mapAssetPath)
+        assertEquals("maps/tg-ap-routes.mapdata", combined.routesAssetPath)
+        assertEquals("maps/telangana-map.mapdata", legacy.mapAssetPath)
+        assertEquals("maps/telangana-routes.mapdata", legacy.routesAssetPath)
         try {
             PackLoader.parseOfflineMap(
                 """{"archive_sha256":"$hash","database_sha256":"$hash","database_bytes":100,"routes_archive_sha256":"bad"}"""

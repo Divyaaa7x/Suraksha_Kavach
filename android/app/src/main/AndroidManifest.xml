@@ -2,8 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Offline-first: no INTERNET permission is needed for the core app. LAN sync to the local hub
-         and Nearby Connections both need network state and radio access. -->
+    <!-- Offline-first core; optional search and online directions send requests to public OSM services.
+         LAN sync and Nearby Connections also need network state and radio access. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.INTERNET" />
