@@ -78,6 +78,14 @@ interface TaskDao {
     @Upsert
     suspend fun upsertTasks(tasks: List<AssignedTaskEntity>)
 
+    @androidx.room.Transaction
+    suspend fun storeReceivedMissions(tasks: List<AssignedTaskEntity>, deliveries: List<TaskOutboxEntity>) {
+        upsertTasks(tasks)
+        deliveries.forEach { action ->
+            if (!hasAction(action.missionId, action.operation)) enqueue(action)
+        }
+    }
+
     @Query("SELECT * FROM assigned_tasks ORDER BY updatedAt DESC, missionId")
     suspend fun tasks(): List<AssignedTaskEntity>
 

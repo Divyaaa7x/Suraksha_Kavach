@@ -169,6 +169,7 @@ fun TelanganaOfflineMap(
     resetSignal: Int = 0,
     bottomInset: androidx.compose.ui.unit.Dp = 0.dp,
     userLocation: Pair<Double, Double>? = null,
+    onMapLongPress: (Pair<Double, Double>) -> Unit = {},
 ) {
     // Night palette: our own colours, not another map vendor's.
     fun tone(day: Long, night: Long) = Color(if (dark) night else day)
@@ -228,6 +229,7 @@ fun TelanganaOfflineMap(
     val density = LocalDensity.current
     val currentScale by rememberUpdatedState(scale)
     val currentOffset by rememberUpdatedState(offset)
+    val mapLongPress by rememberUpdatedState(onMapLongPress)
     val searchPoint by rememberUpdatedState(selectedCrossing?.let { id -> crossings.firstOrNull { it.first == id }?.second })
     val orderedPlaces = remember(snapshot.places) {
         snapshot.places.sortedBy { when (it.kind) { "city" -> 0; "town" -> 1; "hospital" -> 2; "clinic", "doctors" -> 3; "village" -> 4; "road" -> 5; else -> 6 } }
@@ -242,7 +244,7 @@ fun TelanganaOfflineMap(
             (size.height / 2f + centerLat * scale).toFloat())
     }
     LaunchedEffect(size, highlightedEdges, highlightedRouteCoordinates, state) {
-        if (highlightedEdges.isEmpty() || size.width == 0 || size.height == 0) return@LaunchedEffect
+        if ((highlightedEdges.isEmpty() && highlightedRouteCoordinates.isEmpty()) || size.width == 0 || size.height == 0) return@LaunchedEffect
         val points = highlightedEdges.flatMap { id ->
             graph.edges[id]?.let { edge -> listOfNotNull(graph.nodes[edge.u], graph.nodes[edge.v]) }.orEmpty()
         }
@@ -346,6 +348,12 @@ fun TelanganaOfflineMap(
                         animate(from, (from * 2f).coerceAtMost(18000f), animationSpec = tween(260)) { v, _ ->
                             scale = v; offset = tap - (tap - start) * (v / from)
                         }
+                    }
+                }, onLongPress = { tap ->
+                    if (currentScale > 0f) {
+                        val lat = -(tap.y - currentOffset.y) / currentScale
+                        val lon = (tap.x - currentOffset.x) / currentScale / lonScale
+                        mapLongPress(lat.toDouble() to lon.toDouble())
                     }
                 }, onTap = tap@{ tap ->
                     val fitScale = minOf(size.width / stateWidth.toFloat(), size.height / stateHeight.toFloat()) * .90f

@@ -2,6 +2,7 @@ package org.kavach.core
 
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.time.Instant
 import java.util.UUID
 import org.kavach.BuildConfig
 
@@ -23,14 +24,22 @@ object Signed {
         note: String,
         packVersion: String,
         sourceClass: String = "SIMULATED",
+        locationFixTimeMs: Long? = null,
     ): Map<String, Any?> {
+        val position = linkedMapOf<String, Any?>(
+            "lat" to lat, "lon" to lon, "accuracy_m" to accuracyM,
+        )
+        locationFixTimeMs?.let {
+            require(it > 0L) { "GPS fix timestamp must be a positive epoch millisecond value" }
+            position["location_fix_at"] = Instant.ofEpochMilli(it).toString()
+        }
         val body = linkedMapOf<String, Any?>(
             "event_id" to UUID.randomUUID().toString(),
             "kind" to "OBSERVATION",
             "asset_id" to assetId,
             "observation_type" to observationType,
             "observed_at" to OffsetDateTime.now(ZoneOffset.UTC).toString(),
-            "position" to linkedMapOf<String, Any?>("lat" to lat, "lon" to lon, "accuracy_m" to accuracyM),
+            "position" to position,
             "evidence_sha256" to emptyList<String>(),
             "source_class" to sourceClass,
             "pack_version" to packVersion,

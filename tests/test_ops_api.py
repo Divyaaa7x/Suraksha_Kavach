@@ -77,6 +77,16 @@ def test_archived_warning_to_verified_closure_recalculates_real_pilot_route(tmp_
             "idempotency_key": f"test:{mission_id}:{state}",
         })
         assert response.status_code == 200, response.text
+    early_read = client.post(f"/v1/ops/missions/{mission_id}/receipts", json={
+        "responder_id": "demo-responder-01", "receipt_type": "READ",
+        "idempotency_key": f"test:{mission_id}:early-read",
+    })
+    assert early_read.status_code == 422
+    sent_mission = client.get("/v1/ops/missions", params={"responder_id": "demo-responder-01"}).json()[0]
+    assert sent_mission["state"] == "FORWARDED"
+    assert [receipt["receipt_type"] for receipt in sent_mission["receipts"]] == ["FORWARDED"]
+    forwarded_again = client.get("/v1/ops/missions", params={"responder_id": "demo-responder-01"}).json()[0]
+    assert [receipt["receipt_type"] for receipt in forwarded_again["receipts"]] == ["FORWARDED"]
     for state in ("DELIVERED", "READ", "ACKNOWLEDGED"):
         response = client.post(f"/v1/ops/missions/{mission_id}/receipts", json={
             "responder_id": "demo-responder-01", "receipt_type": state,
@@ -84,6 +94,7 @@ def test_archived_warning_to_verified_closure_recalculates_real_pilot_route(tmp_
         })
         assert response.status_code == 200, response.text
         assert response.json()["is_human_acknowledgement"] is (state == "ACKNOWLEDGED")
+        assert response.json()["mission"]["state"] == state
     assert client.get("/v1/ops/missions", params={"responder_id": "demo-responder-01"}).json()[0]["state"] == "ACKNOWLEDGED"
     started = client.post(f"/v1/ops/missions/{mission_id}/transition", json={
         "to_state": "IN_PROGRESS", "actor_role": "field_responder", "actor_id": "demo-responder-01",

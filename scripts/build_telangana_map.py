@@ -78,7 +78,6 @@ def finalize_route_schema(db: sqlite3.Connection, vacuum: bool = True) -> None:
       CREATE INDEX route_edges_to ON route_edges(v);
       CREATE INDEX route_edges_crossing ON route_edges(crossing_way_id);
       CREATE INDEX route_places_name ON route_places(name COLLATE NOCASE);
-      DROP TABLE route_node_cells;
     """)
     if vacuum:
         db.execute("VACUUM")

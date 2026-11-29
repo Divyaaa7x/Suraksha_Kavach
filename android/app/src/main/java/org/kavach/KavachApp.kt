@@ -187,7 +187,8 @@ class KavachApp : Application() {
 
     private fun verifyOfflineRouteDatabase(database: File) {
         SQLiteDatabase.openDatabase(database.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { routes ->
-            for ((table, minimum) in listOf("route_nodes" to 2, "route_edges" to 1, "route_crossings" to 1, "route_places" to 1)) {
+            for ((table, minimum) in listOf("route_nodes" to 2, "route_edges" to 1, "route_crossings" to 1,
+                "route_places" to 1, "route_node_cells" to 1)) {
                 routes.rawQuery("SELECT 1 FROM $table LIMIT $minimum", null).use { cursor ->
                     var rows = 0
                     while (rows < minimum && cursor.moveToNext()) rows++

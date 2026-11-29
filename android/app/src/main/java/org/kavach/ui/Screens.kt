@@ -42,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -66,6 +67,7 @@ import org.kavach.graph.OfflineRoutePlace
 import org.kavach.graph.RoadGraph
 import org.kavach.graph.Status
 import org.kavach.sync.NearbyRelay
+import kotlinx.coroutines.delay
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 
@@ -566,6 +568,16 @@ internal fun SyncScreen(vm: KavachViewModel, onStartNearby: () -> Unit) {
 @Composable
 internal fun FieldTasksScreen(vm: KavachViewModel, onRequestLocation: () -> Unit) {
     val demoEnabled = BuildConfig.DEMO_MODE
+    val fix = vm.fix
+    var fixAgeS by remember(fix?.elapsedRealtimeNanos) { mutableLongStateOf(fix?.ageS ?: 0L) }
+    LaunchedEffect(fix?.elapsedRealtimeNanos) {
+        val acquired = fix ?: return@LaunchedEffect
+        while (true) {
+            delay(1_000)
+            fixAgeS = acquired.ageS
+        }
+    }
+    val hasFreshFix = fix?.isFresh() == true
     Section("Responder identity") {
         Text("SYNTHETIC · competition demo", color = MaterialTheme.colorScheme.tertiary,
             fontWeight = FontWeight.SemiBold)
@@ -590,6 +602,7 @@ internal fun FieldTasksScreen(vm: KavachViewModel, onRequestLocation: () -> Unit
         val actions = vm.taskActions.filter { it.missionId == task.missionId }
         val ackSaved = actions.any { it.operation == "receipt:ACKNOWLEDGED" }
         val deliveredSaved = actions.any { it.operation == "receipt:DELIVERED" }
+        val deliveryKnown = deliveredSaved || task.state in setOf("DELIVERED", "READ", "ACKNOWLEDGED", "IN_PROGRESS", "SUBMITTED", "VERIFIED", "REJECTED")
         val submitted = actions.any { it.operation == "observation" } || task.state in setOf("SUBMITTED", "VERIFIED", "REJECTED", "EXPIRED")
         val sent = task.state in setOf("SENT", "FORWARDED", "DELIVERED", "READ", "ACKNOWLEDGED", "IN_PROGRESS")
         var observed by remember(task.missionId) { mutableStateOf("UNKNOWN") }
@@ -604,23 +617,19 @@ internal fun FieldTasksScreen(vm: KavachViewModel, onRequestLocation: () -> Unit
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
 
             Text("Receipt and acknowledgement", Modifier.padding(top = 10.dp), fontWeight = FontWeight.Medium)
-            Text("Record each action explicitly. Hub sync alone does not mean the responder received or acknowledged the task.",
+            Text("Delivery is recorded after this phone saves the assignment. Read and acknowledgement remain responder actions.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (deliveryKnown) Text(if (actions.any { it.operation == "receipt:DELIVERED" && !it.synced })
+                "DELIVERED · waiting for hub sync" else "DELIVERED · stored on this phone",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("DELIVERED", "READ").forEach { type ->
-                        val saved = actions.any { it.operation == "receipt:$type" }
-                        val deliveryKnown = deliveredSaved || task.state in setOf("DELIVERED", "READ", "ACKNOWLEDGED", "IN_PROGRESS", "SUBMITTED", "VERIFIED", "REJECTED")
-                        val allowed = if (type == "DELIVERED") sent && !deliveryKnown else sent && deliveryKnown
-                        OutlinedButton(onClick = { vm.recordTaskReceipt(task.missionId, type) },
-                            enabled = demoEnabled && allowed && !saved, modifier = Modifier.weight(1f)) {
-                            Text(if (saved) "$type · saved" else type, fontSize = 11.sp, maxLines = 1)
-                        }
-                    }
+                val readSaved = actions.any { it.operation == "receipt:READ" }
+                OutlinedButton(onClick = { vm.recordTaskReceipt(task.missionId, "READ") },
+                    enabled = demoEnabled && sent && deliveryKnown && !readSaved, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (readSaved) "READ · saved" else "Mark instruction as read", fontSize = 11.sp)
                 }
                 val type = "ACKNOWLEDGED"
                 val saved = actions.any { it.operation == "receipt:$type" }
-                val deliveryKnown = deliveredSaved || task.state in setOf("DELIVERED", "READ", "ACKNOWLEDGED", "IN_PROGRESS", "SUBMITTED", "VERIFIED", "REJECTED")
                 OutlinedButton(onClick = { vm.recordTaskReceipt(task.missionId, type) },
                     enabled = demoEnabled && sent && deliveryKnown && !saved, modifier = Modifier.fillMaxWidth()) {
                     Text(if (saved) "$type · saved" else type, fontSize = 11.sp, maxLines = 1)
@@ -639,11 +648,12 @@ internal fun FieldTasksScreen(vm: KavachViewModel, onRequestLocation: () -> Unit
                 Text("Observed crossing status", Modifier.padding(top = 8.dp), fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(onClick = onRequestLocation) { Text("Add GPS location") }
-                    vm.fix?.let { fix ->
-                        Text(if (fix.ageS <= 120) "±${fix.accuracyM.toInt()} m · ${fix.ageS}s old" else "GPS fix expired",
-                            style = MaterialTheme.typography.labelSmall)
-                    } ?: Text("Location required", style = MaterialTheme.typography.labelSmall)
+                    Text(if (fix == null) "Location required" else if (hasFreshFix)
+                        "±${fix.accuracyM.toInt()} m · ${fixAgeS}s old" else "GPS fix expired",
+                        style = MaterialTheme.typography.labelSmall)
                 }
+                fix?.let { Text("GNSS captured ${it.capturedAtUtc} UTC", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("OPEN", "CLOSED", "UNKNOWN").forEach { option ->
                         FilterChip(selected = observed == option, onClick = { observed = option },
@@ -652,7 +662,6 @@ internal fun FieldTasksScreen(vm: KavachViewModel, onRequestLocation: () -> Unit
                 }
                 OutlinedTextField(value = notes, onValueChange = { notes = it.take(1000) },
                     label = { Text("Inspection notes") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
-                val hasFreshFix = vm.fix?.ageS?.let { it <= 120 } == true
                 Button(onClick = { vm.submitTaskInspection(task.missionId, observed, notes) },
                     enabled = demoEnabled && ackSaved && sent && notes.isNotBlank() && hasFreshFix,
                     modifier = Modifier.padding(top = 6.dp)) {

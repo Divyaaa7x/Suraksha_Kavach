@@ -44,17 +44,23 @@ def test_route_place_snap_uses_nearest_node_and_maximum_distance():
     )[0] == 11
 
 
-def test_route_schema_keeps_indexed_adjacency_without_temporary_snap_cells():
+def test_route_schema_retains_indexed_adjacency_and_coordinate_snap_cells():
     db = sqlite3.connect(":memory:")
     build_telangana_map.create_route_schema(db)
     db.executemany("INSERT INTO route_nodes VALUES(?,?,?)", [(1, 17.0, 78.0), (2, 17.1, 78.1)])
+    db.executemany("INSERT INTO route_node_cells VALUES(?,?,?)", [(7800, 1700, 1), (7810, 1710, 2)])
     db.execute("INSERT INTO route_edges VALUES(1,0,1,2,1000,30,1,7,NULL)")
     build_telangana_map.finalize_route_schema(db, vacuum=False)
     plan = " ".join(row[3] for row in db.execute(
         "EXPLAIN QUERY PLAN SELECT way_id FROM route_edges WHERE u=? OR (v=? AND oneway=0)", (1, 1)
     ))
     assert "route_edges_from" in plan and "route_edges_to" in plan
-    assert db.execute("SELECT name FROM sqlite_master WHERE name='route_node_cells'").fetchone() is None
+    plan = " ".join(row[3] for row in db.execute(
+        "EXPLAIN QUERY PLAN SELECT osm_id FROM route_node_cells WHERE cell_x BETWEEN ? AND ? AND cell_y BETWEEN ? AND ?",
+        (7799, 7801, 1699, 1701),
+    ))
+    assert "route_node_cells" in plan
+    assert db.execute("SELECT osm_id FROM route_node_cells WHERE cell_x=7800 AND cell_y=1700").fetchone()[0] == 1
 
 
 def test_signed_map_metadata_binds_matching_route_database_hashes(tmp_path):

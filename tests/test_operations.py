@@ -1,3 +1,6 @@
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 from kavach.fixtures import golden_graph
@@ -128,10 +131,12 @@ def test_mission_delivery_is_not_ack_and_duplicate_transition_is_idempotent(ops)
     created=ops.create_mission("C4","SYN-SQUAD-01",1,actor_id="demo-commander-01",idempotency_key="create-c4")
     assert ops.create_mission("C4","SYN-SQUAD-01",1,actor_id="demo-commander-01",idempotency_key="create-c4")["mission_id"] == created["mission_id"]
     m=ops.list_missions()[0]; mid=m["mission_id"]
-    for state, role, actor in [("QUEUED","commander","demo-commander-01"),("SENT","commander","demo-commander-01"),
-                               ("DELIVERED","field_responder","demo-responder-01"),("READ","field_responder","demo-responder-01"),
-                               ("ACKNOWLEDGED","field_responder","demo-responder-01"),("IN_PROGRESS","field_responder","demo-responder-01")]:
+    for state, role, actor in [("QUEUED","commander","demo-commander-01"),("SENT","commander","demo-commander-01")]:
         ops.transition(mid,state,role,idempotency_key=f"retry-{state}",actor_id=actor)
+    for state in ("DELIVERED", "READ", "ACKNOWLEDGED"):
+        ops.record_delivery(mid,"demo-responder-01",state,f"retry-{state}","field_responder","demo-responder-01")
+    ops.transition(mid,"IN_PROGRESS","field_responder",idempotency_key="retry-IN_PROGRESS",actor_id="demo-responder-01")
+    # Transition retry for an already recorded receipt remains an idempotent read.
     ops.transition(mid,"ACKNOWLEDGED","field_responder",idempotency_key="retry-ACKNOWLEDGED",actor_id="demo-responder-01")
     mission=ops.get_mission(mid)
     assert mission["state"] == "IN_PROGRESS"
@@ -139,11 +144,108 @@ def test_mission_delivery_is_not_ack_and_duplicate_transition_is_idempotent(ops)
     assert mission["events"][3]["state"] == "DELIVERED"
 
 
+def test_receipt_and_transition_roll_back_together(ops):
+    mid=ops.create_mission("C4","SYN-SQUAD-01",1)["mission_id"]
+    ops.transition(mid,"QUEUED",actor_id="demo-commander-01")
+    ops.transition(mid,"SENT",actor_id="demo-commander-01")
+    ops.db.execute("""CREATE TRIGGER fail_delivery_event BEFORE INSERT ON task_events
+                      WHEN NEW.state='DELIVERED' BEGIN SELECT RAISE(ABORT,'injected event failure'); END""")
+    ops.db.commit()
+    with pytest.raises(sqlite3.IntegrityError,match="injected event failure"):
+        ops.record_delivery(mid,"demo-responder-01","DELIVERED","atomic-delivery-key",
+                            "field_responder","demo-responder-01")
+    assert ops.get_mission(mid)["state"] == "SENT"
+    assert ops.db.execute("SELECT COUNT(*) FROM delivery_receipts WHERE idempotency_key='atomic-delivery-key'").fetchone()[0] == 0
+    assert ops.db.execute("SELECT COUNT(*) FROM task_events WHERE idempotency_key='atomic-delivery-key'").fetchone()[0] == 0
+
+
+def test_receipt_requires_current_state_and_responder_membership(ops):
+    mid=ops.create_mission("C4","SYN-SQUAD-01",1)["mission_id"]
+    with pytest.raises(ValueError,match="invalid destination delivery"):
+        ops.record_delivery(mid,"demo-responder-01","DELIVERED","early-delivery",
+                            "field_responder","demo-responder-01")
+    assert ops.get_mission(mid)["state"] == "CREATED"
+    assert ops.list_missions()[0]["receipts"] == []
+    ops.transition(mid,"QUEUED",actor_id="demo-commander-01")
+    ops.transition(mid,"SENT",actor_id="demo-commander-01")
+    with pytest.raises(PermissionError,match="assigned to mission squad"):
+        ops.record_delivery(mid,"other-responder","DELIVERED","wrong-responder",
+                            "field_responder","other-responder")
+    assert ops.get_mission(mid)["state"] == "SENT"
+    assert ops.get_mission(mid)["receipts"] == []
+
+
+def test_forwarding_is_transport_only_and_destination_receipt_advances_state(ops):
+    mid=ops.create_mission("C4","SYN-SQUAD-01",1)["mission_id"]
+    ops.transition(mid,"QUEUED",actor_id="demo-commander-01")
+    ops.transition(mid,"SENT",actor_id="demo-commander-01")
+    with pytest.raises(PermissionError):
+        ops.transition(mid,"FORWARDED","commander",actor_id="demo-commander-01")
+    with pytest.raises(ValueError,match="atomic transport"):
+        ops.transition(mid,"FORWARDED","system",actor_id="demo-system")
+    forwarded=ops.record_delivery(mid,"demo-responder-01","FORWARDED","transport-forward-1",
+                                  "system","demo-system")
+    assert forwarded["mission"]["state"] == "FORWARDED"
+    assert forwarded["is_human_acknowledgement"] is False
+    delivered=ops.record_delivery(mid,"demo-responder-01","DELIVERED","device-delivery-1",
+                                 "field_responder","demo-responder-01")
+    assert delivered["mission"]["state"] == "DELIVERED"
+    assert delivered["is_human_acknowledgement"] is False
+
+
+def test_receipt_idempotency_and_concurrent_retry_are_exactly_once(ops, tmp_path):
+    mid=ops.create_mission("C4","SYN-SQUAD-01",1)["mission_id"]
+    ops.transition(mid,"QUEUED",actor_id="demo-commander-01")
+    ops.transition(mid,"SENT",actor_id="demo-commander-01")
+    second=OperationsStore(tmp_path / "ops.db",graph_from_dict(golden_graph()),demo_mode=True)
+    try:
+        def deliver(store):
+            return store.record_delivery(mid,"demo-responder-01","DELIVERED","one-delivery-key",
+                                         "field_responder","demo-responder-01")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(deliver,(ops,second)))
+        assert [r["mission"]["state"] for r in results] == ["DELIVERED","DELIVERED"]
+        assert ops.db.execute("SELECT COUNT(*) FROM delivery_receipts WHERE idempotency_key='one-delivery-key'").fetchone()[0] == 1
+        assert ops.db.execute("SELECT COUNT(*) FROM task_events WHERE idempotency_key='one-delivery-key'").fetchone()[0] == 1
+        with pytest.raises(ValueError,match="reused with different content"):
+            second.record_delivery(mid,"demo-responder-01","READ","one-delivery-key",
+                                   "field_responder","demo-responder-01")
+        assert ops.get_mission(mid)["state"] == "DELIVERED"
+        assert len(ops.get_mission(mid)["receipts"]) == 1
+    finally:
+        second.db.close()
+
+
+def test_competing_delivery_keys_cannot_create_two_receipts(ops, tmp_path):
+    mid=ops.create_mission("C4","SYN-SQUAD-01",1)["mission_id"]
+    ops.transition(mid,"QUEUED",actor_id="demo-commander-01")
+    ops.transition(mid,"SENT",actor_id="demo-commander-01")
+    second=OperationsStore(tmp_path / "ops.db",graph_from_dict(golden_graph()),demo_mode=True)
+    try:
+        def deliver(args):
+            store,key=args
+            try:
+                return store.record_delivery(mid,"demo-responder-01","DELIVERED",key,
+                                             "field_responder","demo-responder-01")
+            except ValueError as exc:
+                return exc
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(deliver,((ops,"delivery-key-a"),(second,"delivery-key-b"))))
+        assert sum(not isinstance(result,ValueError) for result in results) == 1
+        assert sum(isinstance(result,ValueError) for result in results) == 1
+        mission=ops.get_mission(mid)
+        assert mission["state"] == "DELIVERED"
+        assert len(mission["receipts"]) == 1
+        assert [event["state"] for event in mission["events"]].count("DELIVERED") == 1
+    finally:
+        second.db.close()
+
+
 def test_invalid_transition_and_actor_role_spoofing_rejected(ops):
     with pytest.raises(PermissionError):
         ops.create_mission("C4","SYN-SQUAD-01",1,actor_role="commander",actor_id="attacker")
     mid=ops.create_mission("C4","SYN-SQUAD-01",1)["mission_id"]
-    with pytest.raises(ValueError,match="invalid transition"):
+    with pytest.raises(ValueError,match="atomic transport/responder receipt"):
         ops.transition(mid,"ACKNOWLEDGED","field_responder",actor_id="demo-responder-01")
     with pytest.raises(PermissionError):
         ops.transition(mid,"QUEUED","commander",actor_id="attacker")
@@ -153,8 +255,9 @@ def test_inspection_requires_assigned_responder_and_supervisor_changes_graph_sta
     mid=ops.create_mission("C4","SYN-SQUAD-01",1)["mission_id"]
     for state in ("QUEUED","SENT"):
         ops.transition(mid,state,"commander",actor_id="demo-commander-01")
-    for state in ("DELIVERED","READ","ACKNOWLEDGED","IN_PROGRESS"):
-        ops.transition(mid,state,"field_responder",actor_id="demo-responder-01")
+    for state in ("DELIVERED","READ","ACKNOWLEDGED"):
+        ops.record_delivery(mid,"demo-responder-01",state,f"inspection-{state}","field_responder","demo-responder-01")
+    ops.transition(mid,"IN_PROGRESS","field_responder",actor_id="demo-responder-01")
     payload={"observation_id":"device-observation-1","observed_status":"CLOSED","observed_at":"2026-11-28T10:00:00+00:00","notes":"SIMULATED inspection","coordinates":{"lat":18.05,"lon":78.28},"evidence":[],"signed_event_id":"signed-hub-event-1"}
     with pytest.raises(PermissionError):
         ops.submit_inspection(mid,"unassigned",payload)

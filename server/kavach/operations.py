@@ -404,7 +404,7 @@ class OperationsStore:
 
     def transition(self,mission_id,to_state,actor_role="commander",idempotency_key=None,actor_id="demo-commander-01"):
         if to_state not in STATES: raise ValueError("unknown mission state")
-        roles={"CREATED":{"commander","supervisor"},"QUEUED":{"commander","supervisor"},"SENT":{"commander","supervisor"},"FORWARDED":{"system","commander"},"DELIVERED":{"system","field_responder"},"READ":{"field_responder"},"ACKNOWLEDGED":{"field_responder"},"IN_PROGRESS":{"field_responder"},"SUBMITTED":{"field_responder"},"VERIFIED":{"supervisor"},"REJECTED":{"supervisor"},"EXPIRED":{"system","commander","supervisor"}}
+        roles={"CREATED":{"commander","supervisor"},"QUEUED":{"commander","supervisor"},"SENT":{"commander","supervisor"},"FORWARDED":{"system"},"DELIVERED":{"system","field_responder"},"READ":{"field_responder"},"ACKNOWLEDGED":{"field_responder"},"IN_PROGRESS":{"field_responder"},"SUBMITTED":{"field_responder"},"VERIFIED":{"supervisor"},"REJECTED":{"supervisor"},"EXPIRED":{"system","commander","supervisor"}}
         if not self.demo_mode: raise PermissionError("operations workflow requires explicit prototype demo mode")
         if actor_role not in roles[to_state]: raise PermissionError(f"{actor_role} cannot transition to {to_state}")
         if actor_role == "system":
@@ -424,6 +424,8 @@ class OperationsStore:
                 actual=(prior["mission_id"],prior["state"],prior["actor_id"],prior["actor_role"],prior["payload_json"])
                 if actual!=expected: raise ValueError("idempotency key reused with different content")
                 return self.get_mission(mission_id)
+            if to_state in {"FORWARDED", "DELIVERED", "READ", "ACKNOWLEDGED"}:
+                raise ValueError(f"{to_state} requires an atomic transport/responder receipt")
             if m["state"]==to_state:
                 self._event(mission_id,to_state,actor_id,actor_role,key,{})
                 return self.get_mission(mission_id)
@@ -487,23 +489,65 @@ class OperationsStore:
     def record_delivery(self,mission_id,responder_id,receipt_type,idempotency_key,actor_role="field_responder",actor_id=None,received_at=None):
         if not self.demo_mode: raise PermissionError("operations workflow requires explicit prototype demo mode")
         if receipt_type not in {"FORWARDED","DELIVERED","READ","ACKNOWLEDGED"}: raise ValueError("invalid receipt type")
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > 128:
+            raise ValueError("receipt idempotency key must be non-empty text up to 128 characters")
         if receipt_type=="FORWARDED":
             if actor_role!="system" or actor_id!="demo-system": raise PermissionError("only the transport service can record forwarding")
         elif actor_role!="field_responder" or actor_id!=responder_id:
             raise PermissionError("receipt must be recorded by the receiving responder")
         received=_time(received_at,True) if received_at is not None else None
-        with self.lock,self.db:
-            m=self.db.execute("SELECT * FROM missions WHERE mission_id=?",(mission_id,)).fetchone()
-            if not m: raise KeyError("unknown mission")
-            if receipt_type in {"DELIVERED","READ","ACKNOWLEDGED"} and not self.db.execute("SELECT 1 FROM responders WHERE responder_id=? AND squad_id=? AND active=1",(responder_id,m["squad_id"])).fetchone(): raise PermissionError("responder is not assigned to mission squad")
-            old=self.db.execute("SELECT mission_id,responder_id,receipt_type,received_at FROM delivery_receipts WHERE idempotency_key=?",(idempotency_key,)).fetchone()
-            if old:
-                received=received or old["received_at"]
-                if (old["mission_id"],old["responder_id"],old["receipt_type"],old["received_at"])!=(mission_id,responder_id,receipt_type,received): raise ValueError("receipt idempotency key reused with different content")
-            else:
-                received=received or _now()
-                self.db.execute("INSERT INTO delivery_receipts VALUES(?,?,?,?,?,?)",(str(uuid.uuid4()),mission_id,responder_id,receipt_type,received,idempotency_key))
-        return {"mission_id":mission_id,"responder_id":responder_id,"receipt_type":receipt_type,"received_at":received,"is_human_acknowledgement":receipt_type=="ACKNOWLEDGED"}
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                m=self.db.execute("SELECT * FROM missions WHERE mission_id=?",(mission_id,)).fetchone()
+                if not m: raise KeyError("unknown mission")
+                if not self.db.execute("SELECT 1 FROM responders WHERE responder_id=? AND squad_id=? AND active=1",(responder_id,m["squad_id"])).fetchone():
+                    raise PermissionError("responder is not assigned to mission squad")
+
+                old=self.db.execute("SELECT mission_id,responder_id,receipt_type,received_at FROM delivery_receipts WHERE idempotency_key=?",(idempotency_key,)).fetchone()
+                if old:
+                    received=received or old["received_at"]
+                    if (old["mission_id"],old["responder_id"],old["receipt_type"],old["received_at"])!=(mission_id,responder_id,receipt_type,received):
+                        raise ValueError("receipt idempotency key reused with different content")
+                    event=self.db.execute("SELECT mission_id,state,actor_id,actor_role,payload_json FROM task_events WHERE idempotency_key=?",(idempotency_key,)).fetchone()
+                    if event:
+                        expected=(mission_id,receipt_type,actor_id,actor_role,"{}")
+                        actual=(event["mission_id"],event["state"],event["actor_id"],event["actor_role"],event["payload_json"])
+                        if actual!=expected: raise ValueError("receipt idempotency key conflicts with its task event")
+                        mission=self.get_mission(mission_id)
+                        self.db.commit()
+                        return {"mission_id":mission_id,"responder_id":responder_id,"receipt_type":receipt_type,
+                                "received_at":received,"is_human_acknowledgement":receipt_type=="ACKNOWLEDGED","mission":mission}
+                else:
+                    received=received or _now()
+
+                current=m["state"]
+                if receipt_type=="FORWARDED":
+                    if current!="SENT" or receipt_type not in TRANSITIONS[current]:
+                        raise ValueError(f"invalid transport forwarding from mission state {current}")
+                elif receipt_type=="DELIVERED":
+                    if current not in {"SENT","FORWARDED"} or receipt_type not in TRANSITIONS[current]:
+                        raise ValueError(f"invalid destination delivery from mission state {current}")
+                elif receipt_type=="READ":
+                    if current!="DELIVERED" or receipt_type not in TRANSITIONS[current]:
+                        raise ValueError(f"invalid read receipt from mission state {current}")
+                elif receipt_type=="ACKNOWLEDGED":
+                    if current not in {"DELIVERED","READ"} or receipt_type not in TRANSITIONS[current]:
+                        raise ValueError(f"invalid human acknowledgement from mission state {current}")
+
+                if not old:
+                    self.db.execute("INSERT INTO delivery_receipts VALUES(?,?,?,?,?,?)",
+                                    (str(uuid.uuid4()),mission_id,responder_id,receipt_type,received,idempotency_key))
+                self._event(mission_id,receipt_type,actor_id,actor_role,idempotency_key,{})
+                self.db.execute("UPDATE missions SET state=?,updated_at=? WHERE mission_id=?",
+                                (receipt_type,_now(),mission_id))
+                mission=self.get_mission(mission_id)
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
+        return {"mission_id":mission_id,"responder_id":responder_id,"receipt_type":receipt_type,
+                "received_at":received,"is_human_acknowledgement":receipt_type=="ACKNOWLEDGED","mission":mission}
 
     def _authorize(self, actor_id, actor_role, required):
         # Competition prototype identity map only; replace with enrolled signed identities before deployment.

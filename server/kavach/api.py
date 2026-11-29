@@ -122,6 +122,19 @@ class StatewideRouteRequest(BaseModel):
     policy: str = Field(default="strict", pattern="^(strict|unverified_warning)$")
 
 
+class GeoPointRequest(BaseModel):
+    lat: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    lon: float = Field(ge=-180, le=180, allow_inf_nan=False)
+
+
+class CoordinateRouteRequest(BaseModel):
+    origin: GeoPointRequest
+    destination: GeoPointRequest
+    vehicle: str = Field(default="light", pattern="^(light|medium|heavy)$")
+    policy: str = Field(default="strict", pattern="^(strict|unverified_warning)$")
+    alternatives: int = Field(default=2, ge=0, le=2)
+
+
 class DemoApprovalRequest(BaseModel):
     asset_id: str = Field(min_length=1, max_length=128)
     approved_status: str = Field(pattern="^(VERIFIED_OPEN|VERIFIED_CLOSED|RESTRICTED)$")
@@ -270,7 +283,18 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
         ).fetchone()
         if responder is None:
             raise HTTPException(403, "unknown or inactive responder identity")
-        return [m for m in missions if m["squad_id"] == responder["squad_id"]]
+        assigned = [m for m in missions if m["squad_id"] == responder["squad_id"]]
+        # The authenticated hub transport records FORWARDED when it places a SENT mission
+        # in the responder's poll response. DELIVERED is queued by the app only after Room commit.
+        if operations.demo_mode:
+            for mission in assigned:
+                if mission["state"] == "SENT":
+                    key = "fwd-" + str(uuid.uuid5(uuid.NAMESPACE_URL,
+                                                   f"{mission['mission_id']}:{responder_id}"))
+                    ops_call(operations.record_delivery, mission["mission_id"], responder_id,
+                             "FORWARDED", key, "system", "demo-system")
+            assigned = [ops_call(operations.get_mission, m["mission_id"]) for m in assigned]
+        return assigned
 
     @app.post("/v1/ops/missions")
     def ops_create_mission(req: OpsMissionRequest):
@@ -286,21 +310,9 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
     def ops_receipt(mission_id: str, req: OpsReceiptRequest):
         if not operations.demo_mode:
             raise HTTPException(403, "synthetic operations are disabled; set KAVACH_DEMO_MODE=1 for the prototype")
-        mission = ops_call(operations.get_mission, mission_id)
-        if req.receipt_type == "DELIVERED":
-            expected_state = "DELIVERED"
-        elif req.receipt_type == "READ":
-            expected_state = "READ"
-        else:
-            expected_state = "ACKNOWLEDGED"
-        receipt = ops_call(operations.record_delivery, mission_id, req.responder_id,
-                           req.receipt_type, req.idempotency_key, "field_responder", req.responder_id)
-        # Delivery/reading/acknowledgement are explicit responder actions; sync itself creates none.
-        if mission["state"] != expected_state:
-            receipt["mission"] = ops_call(operations.transition, mission_id, expected_state,
-                                           "field_responder", req.idempotency_key,
-                                           req.responder_id)
-        return receipt
+        # Receipt, audit event, and mission state commit in one transaction.
+        return ops_call(operations.record_delivery, mission_id, req.responder_id,
+                        req.receipt_type, req.idempotency_key, "field_responder", req.responder_id)
 
     @app.post("/v1/ops/missions/{mission_id}/observations")
     def ops_submit_inspection(mission_id: str, req: OpsInspectionRequest):
@@ -447,6 +459,16 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
     @app.post("/v1/routes/compute")
     def compute(req: RouteRequest):
         return hub.route(req.origin, req.destination, req.vehicle, req.policy, req.scenario_at_risk)
+
+    @app.post("/v1/routes/coordinates")
+    def compute_coordinates(req: CoordinateRouteRequest):
+        if hub.statewide_routes is not None:
+            return hub.route_statewide_coordinates((req.origin.lat, req.origin.lon),
+                (req.destination.lat, req.destination.lon), req.vehicle, req.policy)
+        from .directions import coordinate_routes
+        return coordinate_routes(hub.graph, hub._status_map(), (req.origin.lat, req.origin.lon),
+                                 (req.destination.lat, req.destination.lon), vehicle=req.vehicle,
+                                 policy=req.policy, alternatives=req.alternatives)
 
     @app.get("/v1/routes/places")
     def route_places(q: str = Query(min_length=1, max_length=80), limit: int = Query(default=20, ge=1, le=50)):

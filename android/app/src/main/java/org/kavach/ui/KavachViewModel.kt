@@ -24,6 +24,7 @@ import org.kavach.data.TaskOutboxEntity
 import org.kavach.graph.InspectionRow
 import org.kavach.graph.Isolated
 import org.kavach.graph.OfflineRoutePlace
+import org.kavach.graph.OfflineCoordinateRoute
 import org.kavach.graph.OfflineRouteStore
 import org.kavach.graph.Policy
 import org.kavach.graph.RoadGraph
@@ -85,6 +86,10 @@ class KavachViewModel(application: Application) : AndroidViewModel(application) 
     var statewideDestination by mutableStateOf<OfflineRoutePlace?>(null)
         private set
     var statewideRouteBusy by mutableStateOf(false)
+        private set
+    var coordinateRoute by mutableStateOf<OfflineCoordinateRoute?>(null)
+        private set
+    var coordinateRouteBusy by mutableStateOf(false)
         private set
     private var originSearchJob: Job? = null
     private var destinationSearchJob: Job? = null
@@ -182,7 +187,38 @@ class KavachViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun computeCoordinateRoute(origin: Pair<Double, Double>, destination: Pair<Double, Double>,
+                               vehicle: String, policy: String) {
+        val db = ready?.offlineRouteDatabase ?: run {
+            message = "The Telangana offline route pack is not installed."
+            return
+        }
+        val n = node ?: return
+        coordinateRouteBusy = true
+        viewModelScope.launch {
+            try {
+                val statuses = withContext(Dispatchers.IO) { n.statuses().mapValues { it.value.status } }
+                val result = withContext(Dispatchers.IO) {
+                    OfflineRouteStore(db).routeCoordinates(origin.first, origin.second,
+                        destination.first, destination.second, vehicle, policy, statuses)
+                }
+                coordinateRoute = result
+                highlightedRouteEdges = result.edges.toSet()
+                highlightedRouteCoordinates = result.coordinates
+                message = result.caveat
+            } catch (e: Exception) {
+                coordinateRoute = null
+                highlightedRouteEdges = emptySet()
+                highlightedRouteCoordinates = emptyList()
+                message = "Offline coordinate route failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                coordinateRouteBusy = false
+            }
+        }
+    }
+
     fun clearRoute() {
+        coordinateRoute = null
         route = null
         shortest = null
         highlightedRouteEdges = emptySet()
@@ -252,9 +288,10 @@ class KavachViewModel(application: Application) : AndroidViewModel(application) 
                 message = "Could not read GNSS: ${e.message ?: e.javaClass.simpleName}"
                 return@launch
             }
-            fix = f
-            message = if (f == null) "No GNSS fix yet. Check location is enabled, move outdoors and try again."
-                else "Fix acquired (±${f.accuracyM.toInt()} m)"
+            val accepted = f?.takeIf { it.isFresh() }
+            fix = accepted
+            message = accepted?.let { "Fix acquired (±${it.accuracyM.toInt()} m; ${it.capturedAtUtc})" }
+                ?: "No valid fresh GNSS fix yet. Check location is enabled, move outdoors and try again."
         }
     }
 
@@ -266,13 +303,14 @@ class KavachViewModel(application: Application) : AndroidViewModel(application) 
             message = "Get a GPS fix first."
             return
         }
-        if (f.ageS > 120) {
-            message = "GPS fix is ${f.ageS}s old. Get a fresh fix."
+        if (!f.isFresh()) {
+            message = "GPS fix is stale or its timestamp is invalid. Get a fresh fix."
             return
         }
         viewModelScope.launch {
             try {
-                val wire = Signed.observation(assetId, type, f.lat, f.lon, f.accuracyM, note, n.packVersion)
+                val wire = Signed.observation(assetId, type, f.lat, f.lon, f.accuracyM, note,
+                    n.packVersion, locationFixTimeMs = f.timeMs)
                 val res = withContext(Dispatchers.IO) { n.submit(wire) }
                 message = when (res.status) {
                     "accepted" -> "Saved on this phone as a signed claim. It syncs later and is not verified."
@@ -324,7 +362,7 @@ class KavachViewModel(application: Application) : AndroidViewModel(application) 
         if (!BuildConfig.DEMO_MODE) { message = "Signed responder enrollment is not provisioned in this build."; return }
         val actor = responderId
         if (actor.isBlank()) { message = "Set a responder ID first."; return }
-        val location = fix?.takeIf { it.ageS <= 120 }
+        val location = fix?.takeIf { it.isFresh() }
         if (location == null) { message = "Get a fresh GPS fix before saving the signed inspection."; return }
         val n = node ?: return
         viewModelScope.launch {
@@ -334,7 +372,7 @@ class KavachViewModel(application: Application) : AndroidViewModel(application) 
                 val crossingId = withContext(Dispatchers.IO) { dao.task(taskId)?.crossingId }
                     ?: error("mission is no longer in the local task cache")
                 val signed = Signed.observation(crossingId, status, location.lat, location.lon,
-                    location.accuracyM, notes, n.packVersion)
+                    location.accuracyM, notes, n.packVersion, locationFixTimeMs = location.timeMs)
                 val signedEventId = signed["event_id"] as String
                 val result = withContext(Dispatchers.IO) {
                     app.db.withTransaction {
