@@ -19,6 +19,7 @@ MAX_RESULT_POINTS = 50_000
 MAX_COORDINATE_SNAP_M = 5_000.0
 MAX_COORDINATE_EXPANSIONS = 50_000
 MAX_SNAP_EDGE_CANDIDATES = 50_000
+ROUTE_CORRIDOR_HEURISTIC_WEIGHT = 2.0
 
 
 def sample_route_points(points: list[list[float]]) -> tuple[list[list[float]], bool]:
@@ -377,56 +378,49 @@ class StatewideRoutes:
                           "nodes": [], "edges": [origin], "geometry": [[origin["lat"], origin["lon"]],
                                                                             [destination["lat"], destination["lon"]]]}
 
-        # Search from both snapped endpoints. This keeps the expansion bound shared while
-        # reducing the explored road area for long routes in the statewide graph.
+        # Corridor-weighted A* favors roads that progress toward the destination. This
+        # returns valid candidates faster on the regional graph, but may not find the
+        # fastest route; the response caveat makes that tradeoff explicit.
         best = {node: seed[0] for node, seed in seeds.items()}
-        reverse_suffix = {node: min(options, key=lambda item: item[0])
-                          for node, options in suffixes.items()}
-        reverse_best = {node: suffix[0] for node, suffix in reverse_suffix.items()}
         previous: dict[int, tuple[int, sqlite3.Row]] = {}
-        next_node: dict[int, tuple[int, sqlite3.Row]] = {}
-
-        forward_queue = [(cost, node) for node, cost in best.items()]
-        reverse_queue = [(cost, node) for node, cost in reverse_best.items()]
-        heapq.heapify(forward_queue)
-        heapq.heapify(reverse_queue)
-        target: tuple[float, int] | None = None
+        destination_options = {node: min(options, key=lambda item: item[0])
+                               for node, options in suffixes.items()}
+        target: int | None = None
+        target_suffix = None
         expanded = 0
         blocked: set[tuple[int, int]] = set()
-
-        def clean(queue: list[tuple[float, int]], costs: dict[int, float]) -> None:
-            while queue and queue[0][0] != costs.get(queue[0][1]):
-                heapq.heappop(queue)
-
-        while forward_queue and reverse_queue:
-            clean(forward_queue, best)
-            clean(reverse_queue, reverse_best)
-            if not forward_queue or not reverse_queue:
+        queue: list[tuple[float, float, int]] = []
+        for node, cost in best.items():
+            seed = seeds[node]
+            endpoint_lat = seed[2]["v_lat"] if seed[3] else seed[2]["u_lat"]
+            endpoint_lon = seed[2]["v_lon"] if seed[3] else seed[2]["u_lon"]
+            estimate = self._coordinate_heuristic(endpoint_lat, endpoint_lon,
+                                                  destination["lat"], destination["lon"])
+            queue.append((cost + ROUTE_CORRIDOR_HEURISTIC_WEIGHT * estimate, cost, node))
+        heapq.heapify(queue)
+        edge_sql = (
+            "SELECT e.*,c.kind,u.lat AS u_lat,u.lon AS u_lon,v.lat AS v_lat,v.lon AS v_lon "
+            "FROM route_edges e JOIN route_nodes u ON u.osm_id=e.u JOIN route_nodes v ON v.osm_id=e.v "
+            "LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
+            "WHERE e.u=? AND e.oneway != -1 AND (e.vehicle_mask & ?) != 0 "
+            "UNION ALL SELECT e.*,c.kind,u.lat AS u_lat,u.lon AS u_lon,v.lat AS v_lat,v.lon AS v_lon "
+            "FROM route_edges e JOIN route_nodes u ON u.osm_id=e.u JOIN route_nodes v ON v.osm_id=e.v "
+            "LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
+            "WHERE e.v=? AND e.oneway != 1 AND (e.vehicle_mask & ?) != 0"
+        )
+        while queue:
+            _, cost, node = heapq.heappop(queue)
+            if cost != best.get(node):
+                continue
+            if node in destination_options:
+                target = node
+                target_suffix = destination_options[node]
                 break
-            if target is not None and forward_queue[0][0] + reverse_queue[0][0] >= target[0]:
-                break
-            forward = forward_queue[0][0] <= reverse_queue[0][0]
-            queue, costs = (forward_queue, best) if forward else (reverse_queue, reverse_best)
-            cost, node = heapq.heappop(queue)
             expanded += 1
             if expanded > max_expanded_nodes:
-                return {"result": "SEARCH_LIMIT_REACHED", "routes": [], "expanded_nodes": expanded - 1,
+                return {"result": "SEARCH_LIMIT_REACHED", "routes": [], "expanded_nodes": max_expanded_nodes,
                         "caveat": "Coordinate routing reached its bounded node-expansion limit."}
-            if node in (reverse_best if forward else best):
-                total = cost + (reverse_best if forward else best)[node]
-                if target is None or total < target[0]:
-                    target = (total, node)
-            if forward:
-                sql = ("SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
-                       "WHERE e.u=? AND e.oneway != -1 AND (e.vehicle_mask & ?) != 0 "
-                       "UNION ALL SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
-                       "WHERE e.v=? AND e.oneway != 1 AND (e.vehicle_mask & ?) != 0")
-            else:
-                sql = ("SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
-                       "WHERE e.v=? AND e.oneway != -1 AND (e.vehicle_mask & ?) != 0 "
-                       "UNION ALL SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
-                       "WHERE e.u=? AND e.oneway != 1 AND (e.vehicle_mask & ?) != 0")
-            for edge in self.db.execute(sql, (node, bit, node, bit)):
+            for edge in self.db.execute(edge_sql, (node, bit, node, bit)):
                 allowed, _, crossing_id = crossing_allowed(edge)
                 if not allowed:
                     if crossing_id:
@@ -437,26 +431,21 @@ class StatewideRoutes:
                 if not math.isfinite(length) or length <= 0 or not math.isfinite(speed) or speed <= 0 or speed > MAX_SPEED_KMH:
                     continue
                 candidate = cost + length / speed * 3.6
-                if candidate < costs.get(neighbor, math.inf):
-                    costs[neighbor] = candidate
-                    if forward:
-                        previous[neighbor] = (node, edge)
-                    else:
-                        next_node[neighbor] = (node, edge)
-                        reverse_suffix[neighbor] = reverse_suffix[node]
-                    heapq.heappush(queue, (candidate, neighbor))
-                    other_costs = reverse_best if forward else best
-                    if neighbor in other_costs:
-                        total = candidate + other_costs[neighbor]
-                        if target is None or total < target[0]:
-                            target = (total, neighbor)
+                if candidate < best.get(neighbor, math.inf):
+                    best[neighbor] = candidate
+                    previous[neighbor] = (node, edge)
+                    point_lat = edge["v_lat"] if edge["u"] == node else edge["u_lat"]
+                    point_lon = edge["v_lon"] if edge["u"] == node else edge["u_lon"]
+                    estimate = self._coordinate_heuristic(point_lat, point_lon,
+                                                          destination["lat"], destination["lon"])
+                    heapq.heappush(queue, (candidate + ROUTE_CORRIDOR_HEURISTIC_WEIGHT * estimate,
+                                           candidate, neighbor))
 
         route = direct
         if target is not None:
-            _, meet_node = target
-            node_ids = [meet_node]
+            node_ids = [target]
             graph_edges = []
-            current = meet_node
+            current = target
             while current in previous:
                 prior, edge = previous[current]
                 graph_edges.append(edge)
@@ -465,13 +454,8 @@ class StatewideRoutes:
             node_ids.reverse()
             graph_edges.reverse()
             seed = seeds[node_ids[0]]
-            current = meet_node
-            while current in next_node:
-                following, edge = next_node[current]
-                graph_edges.append(edge)
-                current = following
-                node_ids.append(current)
-            suffix = reverse_suffix[meet_node]
+            suffix = target_suffix
+            assert suffix is not None
             route_edges = [seed[2], *graph_edges, suffix[2]]
             distance = seed[1] + sum(edge["length_m"] for edge in graph_edges) + suffix[1]
             total_time = seed[0] + sum(edge["length_m"] / edge["speed_kmh"] * 3.6 for edge in graph_edges) + suffix[0]
@@ -506,7 +490,8 @@ class StatewideRoutes:
         uncertain_crossings = sorted(uncertain_crossings)
         geometry, truncated = sample_route_points(route["geometry"])
         caveat = ("Road geometry comes from the installed statewide OSM graph; travel time uses OSM road-class speeds, "
-                  "not live traffic. No turn-by-turn maneuvers or alternatives are included. OSM coverage is not a field survey.")
+                  "not live traffic. Corridor-prioritized search may not find the fastest route. "
+                  "No turn-by-turn maneuvers or alternatives are included. OSM coverage is not a field survey.")
         if uncertain_crossings:
             caveat += " Route includes crossing(s) whose current status is unverified; human review is required."
         if truncated:

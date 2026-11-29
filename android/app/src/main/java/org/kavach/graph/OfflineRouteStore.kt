@@ -242,7 +242,7 @@ class OfflineRouteStore(private val file: File) {
                     best[partial.nodeId] = cost
                     startByNode[partial.nodeId] = partial
                     val at = nodeCoordinates(db, partial.nodeId) ?: return@forEach
-                    queue.add(QueueNode(routeHeuristicSeconds(at.first, at.second, targetLat, targetLon, maximumSpeed),
+                    queue.add(QueueNode(routeHeuristicSeconds(at.first, at.second, targetLat, targetLon, maximumSpeed) * ROUTE_SEARCH_HEURISTIC_WEIGHT,
                         cost, partial.nodeId))
                 }
             }
@@ -331,7 +331,7 @@ class OfflineRouteStore(private val file: File) {
             }
             val caveat = buildString {
                 append("Candidate follows the installed Telangana road graph. Estimated time uses OSM road-class speeds; ")
-                append("no live traffic or turn-by-turn maneuver data is included. OSM completeness and structural safety are unverified; this is not navigation guidance.")
+                append("no live traffic or turn-by-turn maneuver data is included. Corridor-prioritized search may not find the fastest route. OSM completeness and structural safety are unverified; this is not navigation guidance.")
                 if (uncertainEdges.isNotEmpty()) append(" Candidate includes unverified crossing segments.")
             }
             return OfflineCoordinateRoute("ROUTE_CANDIDATE", routeNodes.map(Long::toString), routeEdges.distinct(),
@@ -471,7 +471,8 @@ class OfflineRouteStore(private val file: File) {
         if (next >= (best[to] ?: Double.POSITIVE_INFINITY)) return
         best[to] = next
         previous[to] = Previous(from, edge, crossingId, status)
-        queue.add(QueueNode(next + routeHeuristicSeconds(lat, lon, target.first, target.second, maximumSpeed), next, to))
+        queue.add(QueueNode(next + ROUTE_SEARCH_HEURISTIC_WEIGHT *
+            routeHeuristicSeconds(lat, lon, target.first, target.second, maximumSpeed), next, to))
     }
 
     private fun open() = SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
@@ -480,8 +481,12 @@ class OfflineRouteStore(private val file: File) {
         private const val MAX_EXPANSIONS = 1_000_000
         private const val MAX_SEARCH_MILLIS = 15_000L
         private const val MAX_RECORDED_EDGES = 200
-        // The statewide builder's fastest emitted road profile is 90 km/h; keep A* admissible.
+        // The statewide builder's fastest emitted road profile is 90 km/h; this scales the
+        // geometric base estimate before the explicitly weighted corridor priority is applied.
         private const val MAX_ROUTE_SPEED_KMH = 90.0
+        // Weighted A* prioritizes a useful corridor on the multi-million-edge regional graph.
+        // The result is a valid graph path, but is not guaranteed to be the fastest one.
+        private const val ROUTE_SEARCH_HEURISTIC_WEIGHT = 2.0
         private val VEHICLES = setOf("light", "medium", "heavy")
     }
 }

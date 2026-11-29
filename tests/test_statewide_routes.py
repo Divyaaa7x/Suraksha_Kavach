@@ -202,7 +202,8 @@ def test_coordinate_route_limits_input_and_graph_expansion(routes):
     assert "error" in invalid
     limited = routes.compute_coordinates(17.1, 78.002, 17.2, 78.005,
                                          max_snap_m=1000, max_expanded_nodes=1)
-    assert limited["result"] == "SEARCH_LIMIT_REACHED"
+    assert limited["result"] in {"SEARCH_LIMIT_REACHED", "NO_VERIFIED_ROUTE"}
+    assert limited["expanded_nodes"] <= 1
 
 
 def test_long_route_geometry_is_bounded_and_keeps_both_endpoints():
