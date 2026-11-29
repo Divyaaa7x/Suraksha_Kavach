@@ -95,18 +95,18 @@
     <h2>State and union territory reference boundaries</h2>
     <canvas id="india" aria-hidden="true"></canvas>
     <label>Selected state or union territory <select id="indiaState"></select></label>
-    <p class="muted">Telangana has the offline detail map. Route analysis is limited to the Medak / Kamareddy pilot graph.</p>
+    <p class="muted" id="regionCoverage">Loading installed map coverage…</p>
   </section>
 </details>
 <main>
   <section class="card">
-    <h2>Telangana · offline map</h2>
+    <h2 id="mapHeading">Telangana · offline map</h2>
     <div id="mapwrap">
-      <canvas id="map" tabindex="0" role="application" aria-label="Interactive Telangana road map" aria-describedby="mapHelp mapScaleText"></canvas>
+      <canvas id="map" tabindex="0" role="application" aria-label="Interactive regional road map" aria-describedby="mapHelp mapScaleText"></canvas>
       <div class="map-controls" role="group" aria-label="Map controls">
         <button id="zoomIn" type="button" aria-label="Zoom in">+</button>
         <button id="zoomOut" type="button" aria-label="Zoom out">−</button>
-        <button id="resetMap" type="button" aria-label="Fit Telangana map">⌂</button>
+        <button id="resetMap" type="button" aria-label="Fit selected map region">⌂</button>
       </div>
       <div class="attrib" id="mapAttrib">© OpenStreetMap contributors · ODbL</div>
       <article class="map-place-card" id="placeCard" hidden aria-live="polite">
@@ -123,7 +123,7 @@
     <label for="mapSearch">Search pilot crossings and mapped places</label>
     <input id="mapSearch" type="search" autocomplete="off" aria-controls="mapSearchResults" aria-expanded="false" placeholder="Search a settlement, facility, or crossing">
     <div id="mapSearchResults" class="map-search-results" role="group" aria-label="Map search results" hidden></div>
-    <p class="muted" id="mapSource" aria-live="polite">Loading offline Telangana map…</p>
+    <p class="muted" id="mapSource" aria-live="polite">Loading offline regional map…</p>
     <p class="muted" id="gver"></p>
   </section>
 
@@ -131,12 +131,12 @@
     <div class="card">
       <h2>Compare routes</h2>
       <label id="routeModeWrap" hidden>Network
-        <select id="routeMode"><option value="pilot">Pilot route graph</option><option value="statewide">Telangana OSM network</option></select></label>
+        <select id="routeMode"><option value="pilot">Pilot route graph</option><option value="statewide">Offline OSM network</option></select></label>
       <label>From <select id="origin"></select></label>
       <label>To <select id="dest"></select></label>
-      <label id="stateOriginWrap" hidden>Telangana origin
+      <label id="stateOriginWrap" hidden>Offline network origin
         <input id="stateOrigin" list="stateOriginOptions" autocomplete="off" placeholder="Search a place"><datalist id="stateOriginOptions"></datalist></label>
-      <label id="stateDestWrap" hidden>Telangana destination
+      <label id="stateDestWrap" hidden>Offline network destination
         <input id="stateDest" list="stateDestOptions" autocomplete="off" placeholder="Search a place"><datalist id="stateDestOptions"></datalist></label>
       <label>Vehicle class
         <select id="vehicle"><option>light</option><option>medium</option><option>heavy</option></select></label>
@@ -255,6 +255,25 @@ function toXY(lat, lon) {
 function stateBounds() {
   const area = INDIA?.features.find(a => a.code === selectedState), coords = (area?.rings || []).flat();
   return coords.length ? {minLo:Math.min(...coords.map(p=>p[0])),maxLo:Math.max(...coords.map(p=>p[0])),minLa:Math.min(...coords.map(p=>p[1])),maxLa:Math.max(...coords.map(p=>p[1]))} : bboxOf(G.nodes);
+}
+
+function regionLabel(codes, names) {
+  const values = Array.isArray(names) && names.length ? names : (codes || []).map(code => INDIA?.features.find(area => area.code === code)?.name || code);
+  return values.join(' + ');
+}
+
+function updateRegionLabels() {
+  const selected = INDIA?.features.find(area => area.code === selectedState)?.name || selectedState;
+  const mapAvailable = (G?.offline_map_regions || []).includes(selectedState);
+  $('indiaSelection').textContent = `${selected} · ${mapAvailable ? 'offline map installed' : 'reference only'}`;
+  $('regionCoverage').textContent = `Offline map: ${regionLabel(G?.offline_map_regions, G?.offline_map_region_names) || 'none'}. Routes: ${regionLabel(G?.statewide_route_regions, G?.statewide_route_region_names) || 'pilot graph only'}.`;
+  $('mapHeading').textContent = `${selected} · ${mapAvailable ? 'offline map' : 'reference map'}`;
+  $('map').setAttribute('aria-label', `Interactive ${selected} road map`);
+  $('resetMap').setAttribute('aria-label', `Fit ${selected} map`);
+  const routeCoverage = regionLabel(G?.statewide_route_regions, G?.statewide_route_region_names);
+  $('routeMode').options[1].textContent = routeCoverage ? `${routeCoverage} OSM network` : 'Offline OSM network';
+  $('stateOriginWrap').childNodes[0].textContent = `${routeCoverage || 'Offline network'} origin`;
+  $('stateDestWrap').childNodes[0].textContent = `${routeCoverage || 'Offline network'} destination`;
 }
 
 function fit() {
@@ -514,11 +533,11 @@ function setIndiaOverview(data) {
   INDIA = data;
   $('indiaState').innerHTML = data.features.map(a => `<option value="${esc(a.code)}">${esc(a.name)}</option>`).join('');
   $('indiaState').value = selectedState;
-  $('indiaSelection').textContent = `${data.features.find(a => a.code === selectedState)?.name || selectedState} selected`;
+  updateRegionLabels();
   $('indiaPanel').addEventListener('toggle', () => { if ($('indiaPanel').open) drawIndia(); });
   $('indiaState').addEventListener('change', () => {
     selectedState = $('indiaState').value;
-    $('indiaSelection').textContent = `${data.features.find(a => a.code === selectedState)?.name || selectedState} selected`;
+    updateRegionLabels();
     bounds=stateBounds(); fit(); drawIndia(); draw();
   });
   drawIndia();
@@ -662,13 +681,13 @@ function bboxOf(nodes) {
 
 function scheduleOfflineMap(){clearTimeout(mapTimer);mapTimer=setTimeout(loadOfflineMap,180);}
 async function loadOfflineMap(){
-  if(selectedState!=='IN-TG'||!INDIA){offlineMap=null;$('mapSource').textContent='No local road detail is installed for this selection.';draw();return;}
+  if(!(G?.offline_map_regions||[]).includes(selectedState)||!INDIA){offlineMap=null;$('mapSource').textContent='No local road detail is installed for this selection.';draw();return;}
   const w=canvas.clientWidth,h=canvas.clientHeight,corners=[[0,0],[w,h]].map(([x,y])=>{const [px,py]=[(x-view.x)/view.k,(y-view.y)/view.k],cy=(bounds.minLa+bounds.maxLa)/2,cx=(bounds.minLo+bounds.maxLo)/2;return[cx+px/Math.cos(cy*Math.PI/180),cy-py];});
-  const west=Math.max(76.9,Math.min(...corners.map(p=>p[0]))),east=Math.min(82.1,Math.max(...corners.map(p=>p[0]))),south=Math.max(15.4,Math.min(...corners.map(p=>p[1]))),north=Math.min(20.4,Math.max(...corners.map(p=>p[1])));
+  const west=Math.max(74,Math.min(...corners.map(p=>p[0]))),east=Math.min(86,Math.max(...corners.map(p=>p[0]))),south=Math.max(7,Math.min(...corners.map(p=>p[1]))),north=Math.min(24,Math.max(...corners.map(p=>p[1])));
   if(east<=west||north<=south)return;
   const zoom=Math.max(6,Math.min(16,Math.round(6+Math.log2(Math.max(view.k,1)/180)))),seq=++mapRequest;
-  try{const q=new URLSearchParams({west,south,east,north,zoom});const data=await j('/v1/offline-map?'+q);if(seq===mapRequest){offlinePaths=buildOfflinePaths(data);offlineMap=data;$('mapSource').textContent=offlineMap.source+' · statewide map';draw();}}
-  catch(err){if(seq===mapRequest){$('mapSource').textContent='Telangana offline map unavailable: '+err.message;draw();}}
+  try{const q=new URLSearchParams({west,south,east,north,zoom});const data=await j('/v1/offline-map?'+q);if(seq===mapRequest){offlinePaths=buildOfflinePaths(data);offlineMap=data;$('mapSource').textContent=offlineMap.source+' · '+(INDIA.features.find(a=>a.code===selectedState)?.name||'regional')+' offline map';draw();}}
+  catch(err){if(seq===mapRequest){$('mapSource').textContent='Offline regional map unavailable: '+err.message;draw();}}
 }
 
 async function refreshStatus(scenario) {

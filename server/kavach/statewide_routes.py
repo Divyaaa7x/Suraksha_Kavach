@@ -31,6 +31,13 @@ def sample_route_points(points: list[list[float]]) -> tuple[list[list[float]], b
     return sampled, True
 
 
+def coordinate_snap_cell_radius(latitude: float, max_snap_m: float) -> int:
+    """Cover max_snap_m with the 0.01° route-node grid, accounting for longitude scale."""
+    longitude_cell_m = max(100.0, 1_111.95 * math.cos(math.radians(latitude)))
+    cell_width_m = min(1_111.95, longitude_cell_m)
+    return max(1, math.ceil(max_snap_m / cell_width_m))
+
+
 class StatewideRoutes:
     def __init__(self, path: str | Path, expected_sha256: str | None = None):
         self.path = Path(path)
@@ -47,6 +54,7 @@ class StatewideRoutes:
         self.db.row_factory = sqlite3.Row
         required = {"route_nodes", "route_edges", "route_crossings", "route_places", "route_metadata"}
         found = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.has_route_edge_cells = "route_edge_cells" in found
         if not required <= found:
             self.db.close()
             raise ValueError(f"statewide route database missing tables: {sorted(required - found)}")
@@ -212,8 +220,9 @@ class StatewideRoutes:
         tables = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "route_node_cells" not in tables:
             return None
-        # The builder stores nodes in 0.01-degree cells; a one-cell margin covers edge length.
-        radius = math.ceil(max_snap_m / 1_000.0) + 1
+        # The builder stores nodes in 0.01-degree cells. Use the local longitude scale
+        # and avoid an extra ring that can exceed the candidate bound in dense cities.
+        radius = coordinate_snap_cell_radius(lat, max_snap_m)
         cell_x, cell_y = math.floor(lon / 0.01), math.floor(lat / 0.01)
         candidate_sql = (
             "SELECT e.*,u.lat AS u_lat,u.lon AS u_lon,v.lat AS v_lat,v.lon AS v_lon,c.kind "
@@ -225,10 +234,20 @@ class StatewideRoutes:
             "FROM route_edges e JOIN route_nodes u ON u.osm_id=e.u "
             "JOIN route_nodes v ON v.osm_id=e.v LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
             "WHERE e.v IN (SELECT osm_id FROM route_node_cells WHERE cell_x BETWEEN ? AND ? AND cell_y BETWEEN ? AND ?) "
-            "LIMIT ?"
         )
-        bounds = (cell_x - radius, cell_x + radius, cell_y - radius, cell_y + radius) * 2
-        rows = self.db.execute(candidate_sql, (*bounds, MAX_SNAP_EDGE_CANDIDATES + 1)).fetchall()
+        bounds = (cell_x - radius, cell_x + radius, cell_y - radius, cell_y + radius)
+        params = (*bounds, *bounds)
+        if self.has_route_edge_cells:
+            candidate_sql += (
+                " UNION SELECT e.*,u.lat AS u_lat,u.lon AS u_lon,v.lat AS v_lat,v.lon AS v_lon,c.kind "
+                "FROM route_edge_cells s JOIN route_edges e ON e.way_id=s.way_id AND e.segment_index=s.segment_index "
+                "JOIN route_nodes u ON u.osm_id=e.u JOIN route_nodes v ON v.osm_id=e.v "
+                "LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
+                "WHERE s.cell_x BETWEEN ? AND ? AND s.cell_y BETWEEN ? AND ?"
+            )
+            params += bounds
+        rows = self.db.execute(candidate_sql + " LIMIT ?",
+                               (*params, MAX_SNAP_EDGE_CANDIDATES + 1)).fetchall()
         if len(rows) > MAX_SNAP_EDGE_CANDIDATES:
             return {"error": "candidate_limit"}
         bit = VEHICLE_BITS[vehicle]
@@ -358,46 +377,56 @@ class StatewideRoutes:
                           "nodes": [], "edges": [origin], "geometry": [[origin["lat"], origin["lon"]],
                                                                             [destination["lat"], destination["lon"]]]}
 
+        # Search from both snapped endpoints. This keeps the expansion bound shared while
+        # reducing the explored road area for long routes in the statewide graph.
         best = {node: seed[0] for node, seed in seeds.items()}
+        reverse_suffix = {node: min(options, key=lambda item: item[0])
+                          for node, options in suffixes.items()}
+        reverse_best = {node: suffix[0] for node, suffix in reverse_suffix.items()}
         previous: dict[int, tuple[int, sqlite3.Row]] = {}
-        node_coordinates: dict[int, tuple[float, float]] = {}
+        next_node: dict[int, tuple[int, sqlite3.Row]] = {}
 
-        def heuristic(node_id: int) -> float:
-            point = node_coordinates.get(node_id)
-            if point is None:
-                row = self.db.execute("SELECT lat,lon FROM route_nodes WHERE osm_id=?", (node_id,)).fetchone()
-                point = (row["lat"], row["lon"])
-                node_coordinates[node_id] = point
-            return self._coordinate_heuristic(*point, destination["lat"], destination["lon"])
-
-        queue = []
-        for node, cost in best.items():
-            heapq.heappush(queue, (cost + heuristic(node), cost, node))
-        target: tuple[float, int, tuple[float, float, dict, bool]] | None = None
+        forward_queue = [(cost, node) for node, cost in best.items()]
+        reverse_queue = [(cost, node) for node, cost in reverse_best.items()]
+        heapq.heapify(forward_queue)
+        heapq.heapify(reverse_queue)
+        target: tuple[float, int] | None = None
         expanded = 0
         blocked: set[tuple[int, int]] = set()
-        while queue:
-            estimate, cost, node = heapq.heappop(queue)
-            if cost != best.get(node):
-                continue
-            if target is not None and estimate >= target[0]:
+
+        def clean(queue: list[tuple[float, int]], costs: dict[int, float]) -> None:
+            while queue and queue[0][0] != costs.get(queue[0][1]):
+                heapq.heappop(queue)
+
+        while forward_queue and reverse_queue:
+            clean(forward_queue, best)
+            clean(reverse_queue, reverse_best)
+            if not forward_queue or not reverse_queue:
                 break
+            if target is not None and forward_queue[0][0] + reverse_queue[0][0] >= target[0]:
+                break
+            forward = forward_queue[0][0] <= reverse_queue[0][0]
+            queue, costs = (forward_queue, best) if forward else (reverse_queue, reverse_best)
+            cost, node = heapq.heappop(queue)
             expanded += 1
             if expanded > max_expanded_nodes:
                 return {"result": "SEARCH_LIMIT_REACHED", "routes": [], "expanded_nodes": expanded - 1,
                         "caveat": "Coordinate routing reached its bounded node-expansion limit."}
-            for suffix in suffixes.get(node, ()):
-                total = cost + suffix[0]
+            if node in (reverse_best if forward else best):
+                total = cost + (reverse_best if forward else best)[node]
                 if target is None or total < target[0]:
-                    target = (total, node, suffix)
-            outgoing = self.db.execute(
-                "SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
-                "WHERE e.u=? AND e.oneway != -1 AND (e.vehicle_mask & ?) != 0 "
-                "UNION ALL SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
-                "WHERE e.v=? AND e.oneway != 1 AND (e.vehicle_mask & ?) != 0",
-                (node, bit, node, bit),
-            )
-            for edge in outgoing:
+                    target = (total, node)
+            if forward:
+                sql = ("SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
+                       "WHERE e.u=? AND e.oneway != -1 AND (e.vehicle_mask & ?) != 0 "
+                       "UNION ALL SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
+                       "WHERE e.v=? AND e.oneway != 1 AND (e.vehicle_mask & ?) != 0")
+            else:
+                sql = ("SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
+                       "WHERE e.v=? AND e.oneway != -1 AND (e.vehicle_mask & ?) != 0 "
+                       "UNION ALL SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
+                       "WHERE e.u=? AND e.oneway != 1 AND (e.vehicle_mask & ?) != 0")
+            for edge in self.db.execute(sql, (node, bit, node, bit)):
                 allowed, _, crossing_id = crossing_allowed(edge)
                 if not allowed:
                     if crossing_id:
@@ -408,17 +437,26 @@ class StatewideRoutes:
                 if not math.isfinite(length) or length <= 0 or not math.isfinite(speed) or speed <= 0 or speed > MAX_SPEED_KMH:
                     continue
                 candidate = cost + length / speed * 3.6
-                if candidate < best.get(neighbor, math.inf):
-                    best[neighbor] = candidate
-                    previous[neighbor] = (node, edge)
-                    heapq.heappush(queue, (candidate + heuristic(neighbor), candidate, neighbor))
+                if candidate < costs.get(neighbor, math.inf):
+                    costs[neighbor] = candidate
+                    if forward:
+                        previous[neighbor] = (node, edge)
+                    else:
+                        next_node[neighbor] = (node, edge)
+                        reverse_suffix[neighbor] = reverse_suffix[node]
+                    heapq.heappush(queue, (candidate, neighbor))
+                    other_costs = reverse_best if forward else best
+                    if neighbor in other_costs:
+                        total = candidate + other_costs[neighbor]
+                        if target is None or total < target[0]:
+                            target = (total, neighbor)
 
         route = direct
         if target is not None:
-            _, end_node, suffix = target
-            node_ids = [end_node]
+            _, meet_node = target
+            node_ids = [meet_node]
             graph_edges = []
-            current = end_node
+            current = meet_node
             while current in previous:
                 prior, edge = previous[current]
                 graph_edges.append(edge)
@@ -427,6 +465,13 @@ class StatewideRoutes:
             node_ids.reverse()
             graph_edges.reverse()
             seed = seeds[node_ids[0]]
+            current = meet_node
+            while current in next_node:
+                following, edge = next_node[current]
+                graph_edges.append(edge)
+                current = following
+                node_ids.append(current)
+            suffix = reverse_suffix[meet_node]
             route_edges = [seed[2], *graph_edges, suffix[2]]
             distance = seed[1] + sum(edge["length_m"] for edge in graph_edges) + suffix[1]
             total_time = seed[0] + sum(edge["length_m"] / edge["speed_kmh"] * 3.6 for edge in graph_edges) + suffix[0]

@@ -19,7 +19,15 @@ data class OfflineMapMetadata(
     val routesArchiveSha256: String? = null,
     val routesDatabaseSha256: String? = null,
     val routesDatabaseBytes: Long? = null,
-)
+    val regionCodes: List<String> = listOf("IN-TG"),
+    val regionNames: List<String> = listOf("Telangana"),
+) {
+    private val assetSlug: String
+        get() = if (regionCodes == listOf("IN-TG")) "telangana"
+        else regionCodes.joinToString("-") { it.removePrefix("IN-").lowercase() }
+    val mapAssetPath: String get() = "maps/$assetSlug-map.mapdata"
+    val routesAssetPath: String get() = "maps/$assetSlug-routes.mapdata"
+}
 
 data class Pack(
     val packVersion: String,
@@ -125,7 +133,20 @@ object PackLoader {
                 throw PackException("statewide route metadata invalid")
             }
         }
-        return OfflineMapMetadata(archive, database, size, routesArchive, routesDatabase, routesSize)
+        val rawCodes = map["region_codes"] as? List<*>
+        val rawNames = map["region_names"] as? List<*>
+        if (map.containsKey("region_codes") != map.containsKey("region_names") ||
+            (map.containsKey("region_codes") && (rawCodes == null || rawNames == null)) ||
+            rawCodes?.any { it !is String } == true ||
+            rawNames?.any { it !is String } == true) throw PackException("offline map region metadata invalid")
+        val regionCodes = rawCodes?.filterIsInstance<String>() ?: listOf("IN-TG")
+        val regionNames = rawNames?.filterIsInstance<String>() ?: listOf("Telangana")
+        if (regionCodes.isEmpty() || regionCodes.size != regionNames.size ||
+            regionCodes.any { !it.matches(Regex("IN-[A-Z0-9]{2}")) } || regionNames.any { it.isBlank() }) {
+            throw PackException("offline map region metadata invalid")
+        }
+        return OfflineMapMetadata(archive, database, size, routesArchive, routesDatabase, routesSize,
+            regionCodes, regionNames)
     }
 
     @Suppress("UNCHECKED_CAST")

@@ -4,6 +4,9 @@ release-data/
 data/raw/telangana-routes.sqlite
 data/raw/telangana-map.sqlite
 data/raw/southern-zone-latest.osm.pbf
+data/raw/southern-zone-*.osm.pbf
+data/raw/*-map.sqlite
+data/raw/*-routes.sqlite
 android/app/src/main/assets/maps/telangana-routes.mapdata
 __pycache__/
 .pytest_cache/

@@ -10,6 +10,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -32,7 +33,9 @@ import org.kavach.graph.RouteResult
 import org.kavach.graph.ShortestPath
 import org.kavach.graph.StatusView
 import org.kavach.location.Fix
+import org.kavach.location.FixResult
 import org.kavach.location.Gps
+import org.kavach.location.gpsFailureMessage
 import org.kavach.service.KavachNode
 import org.kavach.sync.NearbyRelay
 import java.io.File
@@ -102,6 +105,9 @@ class KavachViewModel(application: Application) : AndroidViewModel(application) 
         private set
     var fix by mutableStateOf<Fix?>(null)
         private set
+    var gpsRequestActive by mutableStateOf(false)
+        private set
+    private var gpsRequestJob: Job? = null
     var selectedCrossing by mutableStateOf<String?>(null)
     var selectedMapArea by mutableStateOf("IN-TG")
     var scenario by mutableStateOf("")
@@ -121,6 +127,13 @@ class KavachViewModel(application: Application) : AndroidViewModel(application) 
     fun offlineMapDatabase(): File? = ready?.offlineMapDatabase
 
     fun hasOfflineStatewideRoutes(): Boolean = ready?.offlineRouteDatabase?.isFile == true
+
+    fun offlineMapRegions(): List<Pair<String, String>> {
+        val metadata = ready?.pack?.offlineMap ?: return emptyList()
+        return metadata.regionCodes.zip(metadata.regionNames)
+    }
+
+    fun offlineCoverageLabel(): String = offlineMapRegions().joinToString(" + ") { it.second }
 
     fun searchStatewidePlaces(query: String, forOrigin: Boolean) {
         val db = ready?.offlineRouteDatabase ?: return
@@ -190,7 +203,7 @@ class KavachViewModel(application: Application) : AndroidViewModel(application) 
     fun computeCoordinateRoute(origin: Pair<Double, Double>, destination: Pair<Double, Double>,
                                vehicle: String, policy: String) {
         val db = ready?.offlineRouteDatabase ?: run {
-            message = "The Telangana offline route pack is not installed."
+            message = "The offline regional route pack is not installed."
             return
         }
         val n = node ?: return
@@ -277,22 +290,50 @@ class KavachViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun requestFix(context: Context) {
-        viewModelScope.launch {
-            message = "Waiting for a GNSS fix…"
-            val f = try { Gps.oneFix(context) } catch (_: SecurityException) {
+        if (gpsRequestActive) return
+        gpsRequestJob = viewModelScope.launch {
+            gpsRequestActive = true
+            message = "Requesting a fresh GPS-provider fix…"
+            try {
+                val result = try { Gps.requestOneFix(context) } catch (_: SecurityException) {
+                    fix = null
+                    message = "Precise location permission is required. Allow it, then retry."
+                    return@launch
+                }
+                when (result) {
+                    is FixResult.Acquired -> {
+                        val accepted = result.fix.takeIf { it.isFresh() }
+                        fix = accepted
+                        message = accepted?.let {
+                            "GPS fix · ±${it.accuracyM.toInt()} m · ${it.capturedAtUtc} UTC"
+                        } ?: "GPS fix expired before it could be used. Retry."
+                    }
+                    is FixResult.Failed -> {
+                        fix = null
+                        message = gpsFailureMessage(result.reason, 20_000)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SecurityException) {
                 fix = null
-                message = "Precise location permission is required. Tap Get GPS fix and allow it."
-                return@launch
+                message = "Precise location permission is required. Allow it, then retry."
             } catch (e: Exception) {
                 fix = null
-                message = "Could not read GNSS: ${e.message ?: e.javaClass.simpleName}"
-                return@launch
+                message = "GPS request failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                gpsRequestActive = false
+                gpsRequestJob = null
             }
-            val accepted = f?.takeIf { it.isFresh() }
-            fix = accepted
-            message = accepted?.let { "Fix acquired (±${it.accuracyM.toInt()} m; ${it.capturedAtUtc})" }
-                ?: "No valid fresh GNSS fix yet. Check location is enabled, move outdoors and try again."
         }
+    }
+
+    fun cancelFixRequest() {
+        if (!gpsRequestActive) return
+        gpsRequestJob?.cancel()
+        gpsRequestJob = null
+        gpsRequestActive = false
+        message = "GPS request cancelled. You can retry when ready."
     }
 
     /** Stores a signed observation locally. Refuses a stale fix (dossier T-02). */

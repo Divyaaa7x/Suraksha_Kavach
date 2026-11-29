@@ -249,7 +249,10 @@ fun AtlasHome(vm: KavachViewModel, onRequestLocation: () -> Unit, onStartNearby:
         val containerPx = with(LocalDensity.current) { height.toPx() }
 
         val database = ready.offlineMapDatabase
-        val telangana = vm.indiaAreas().firstOrNull { it.code == "IN-TG" }
+        val offlineRegions = vm.offlineMapRegions()
+        val mapAreaCode = vm.selectedMapArea.takeIf { selected -> offlineRegions.any { it.first == selected } }
+            ?: offlineRegions.firstOrNull()?.first
+        val mapArea = vm.indiaAreas().firstOrNull { it.code == mapAreaCode }
         if (vector) {
             val markers = remember(graph, vm.statuses) {
                 graph.edges.values.filter { it.crossingId != null }.distinctBy { it.crossingId }.mapNotNull { e ->
@@ -289,9 +292,9 @@ fun AtlasHome(vm: KavachViewModel, onRequestLocation: () -> Unit, onStartNearby:
                 enter = fadeIn(), exit = fadeOut()) {
                 Text("© OpenStreetMap contributors", fontSize = 9.sp, color = Color.White.copy(alpha = 0.7f))
             }
-        } else if (database != null && telangana != null) {
+        } else if (database != null && mapArea != null) {
             TelanganaOfflineMap(
-                database = database, state = telangana, graph = graph, statuses = vm.statuses,
+                database = database, state = mapArea, graph = graph, statuses = vm.statuses,
                 selectedCrossing = vm.selectedCrossing, highlightedEdges = vm.highlightedRouteEdges,
                 onSelectCrossing = { vm.selectedCrossing = it }, mapHeight = height,
                 focusLocation = focusPoint,

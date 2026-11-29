@@ -1,4 +1,4 @@
-"""Build Telangana display-map and experimental routable OSM SQLite databases.
+"""Build regional display-map and experimental routable OSM SQLite databases.
 
 Requires pyosmium and Shapely. The South India PBF is a build input and is not
 copied into the repository. The display database is packaged; the route database is not yet consumed.
@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import sqlite3
 import struct
 import sys
@@ -31,6 +32,48 @@ ROAD_ZOOM = {
 WATER = {"river", "stream", "canal", "drain", "ditch"}
 PLACES = {"city", "town", "village", "hamlet", "suburb", "neighbourhood", "locality"}
 GRID = 0.1
+DEFAULT_REGION_CODES = ("IN-TG",)
+LONG_EDGE_INDEX_MIN_M = 750.0
+LONG_EDGE_INDEX_STEP_M = 500.0
+
+
+def parse_region_codes(value: str) -> tuple[str, ...]:
+    codes = tuple(dict.fromkeys(code.strip().upper() for code in value.split(",") if code.strip()))
+    if not codes or any(not re.fullmatch(r"IN-[A-Z0-9]{2}", code) for code in codes):
+        raise argparse.ArgumentTypeError("regions must be comma-separated India admin-1 codes, e.g. IN-TG,IN-AP")
+    return codes
+
+
+def selected_region_geometry(overview: dict, region_codes: tuple[str, ...]):
+    """Union every Natural Earth ring for the selected states; all routing is clipped to this geometry."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    features = {feature["code"]: feature for feature in overview["features"]}
+    missing = [code for code in region_codes if code not in features]
+    if missing:
+        raise ValueError(f"unknown region code(s) in Natural Earth overview: {', '.join(missing)}")
+    polygons = [Polygon(ring) for code in region_codes for ring in features[code]["rings"]]
+    if not polygons or any(not polygon.is_valid or polygon.is_empty for polygon in polygons):
+        raise ValueError("selected region boundaries must contain valid non-empty polygons")
+    geometry = unary_union(polygons)
+    if geometry.is_empty or not geometry.is_valid:
+        raise ValueError("selected region boundaries could not be unioned into a valid geometry")
+    return geometry, tuple(features[code]["name"] for code in region_codes)
+
+
+def route_scope(region_names: tuple[str, ...]) -> str:
+    label = " and ".join(region_names)
+    return f"{label} road segments with at least one endpoint inside the selected region geometry"
+
+
+def default_output_paths(region_codes: tuple[str, ...]) -> tuple[Path, Path]:
+    if region_codes == DEFAULT_REGION_CODES:
+        prefix = "telangana"
+    else:
+        prefix = "-".join(code.removeprefix("IN-").lower() for code in region_codes)
+    return (ROOT / "data/raw" / f"{prefix}-map.sqlite",
+            ROOT / "data/raw" / f"{prefix}-routes.sqlite")
 
 
 def spatial_cells(layer: str, min_zoom: int, item_id: int, west: float, south: float, east: float, north: float):
@@ -66,6 +109,9 @@ def create_route_schema(db: sqlite3.Connection) -> None:
       CREATE TABLE route_crossings(way_id INTEGER PRIMARY KEY, kind TEXT NOT NULL);
       CREATE TABLE route_node_cells(cell_x INTEGER NOT NULL, cell_y INTEGER NOT NULL, osm_id INTEGER NOT NULL,
         PRIMARY KEY(cell_x,cell_y,osm_id)) WITHOUT ROWID;
+      CREATE TABLE route_edge_cells(cell_x INTEGER NOT NULL, cell_y INTEGER NOT NULL,
+        way_id INTEGER NOT NULL, segment_index INTEGER NOT NULL,
+        PRIMARY KEY(cell_x,cell_y,way_id,segment_index)) WITHOUT ROWID;
       CREATE TABLE route_places(place_id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL,
         lat REAL NOT NULL, lon REAL NOT NULL, node_id INTEGER, snap_distance_m REAL);
       CREATE TABLE route_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -74,21 +120,141 @@ def create_route_schema(db: sqlite3.Connection) -> None:
 
 def finalize_route_schema(db: sqlite3.Connection, vacuum: bool = True) -> None:
     db.executescript("""
-      CREATE INDEX route_edges_from ON route_edges(u);
-      CREATE INDEX route_edges_to ON route_edges(v);
-      CREATE INDEX route_edges_crossing ON route_edges(crossing_way_id);
-      CREATE INDEX route_places_name ON route_places(name COLLATE NOCASE);
+      CREATE INDEX IF NOT EXISTS route_edges_from ON route_edges(u);
+      CREATE INDEX IF NOT EXISTS route_edges_to ON route_edges(v);
+      CREATE INDEX IF NOT EXISTS route_edges_crossing ON route_edges(crossing_way_id);
+      CREATE INDEX IF NOT EXISTS route_places_name ON route_places(name COLLATE NOCASE);
     """)
+    index_long_route_edges(db)
     if vacuum:
+        db.commit()
         db.execute("VACUUM")
+
+
+def index_long_route_edges(db: sqlite3.Connection) -> int:
+    """Sample long segments into nearby cells so coordinate snapping finds their interiors."""
+    db.execute("CREATE TABLE IF NOT EXISTS route_edge_cells(cell_x INTEGER NOT NULL, cell_y INTEGER NOT NULL, "
+               "way_id INTEGER NOT NULL, segment_index INTEGER NOT NULL, "
+               "PRIMARY KEY(cell_x,cell_y,way_id,segment_index)) WITHOUT ROWID")
+    version = db.execute("SELECT value FROM route_metadata WHERE key='edge_cell_index_version'").fetchone()
+    if version and version[0] == "1":
+        return db.execute("SELECT COUNT(*) FROM route_edge_cells").fetchone()[0]
+    db.execute("DELETE FROM route_edge_cells")
+    rows = db.execute(
+        "SELECT e.way_id,e.segment_index,e.length_m,u.lat,u.lon,v.lat,v.lon "
+        "FROM route_edges e JOIN route_nodes u ON u.osm_id=e.u JOIN route_nodes v ON v.osm_id=e.v "
+        "WHERE e.length_m>?", (LONG_EDGE_INDEX_MIN_M,),
+    )
+    batch: list[tuple[int, int, int, int]] = []
+    for way_id, segment_index, length_m, u_lat, u_lon, v_lat, v_lon in rows:
+        steps = max(1, math.ceil(length_m / LONG_EDGE_INDEX_STEP_M))
+        seen: set[tuple[int, int]] = set()
+        for step in range(steps + 1):
+            fraction = step / steps
+            cell = (math.floor((u_lon + (v_lon - u_lon) * fraction) / 0.01),
+                    math.floor((u_lat + (v_lat - u_lat) * fraction) / 0.01))
+            if cell in seen:
+                continue
+            seen.add(cell)
+            batch.append((cell[0], cell[1], way_id, segment_index))
+            if len(batch) >= 10_000:
+                db.executemany("INSERT OR IGNORE INTO route_edge_cells VALUES(?,?,?,?)", batch)
+                batch.clear()
+    if batch:
+        db.executemany("INSERT OR IGNORE INTO route_edge_cells VALUES(?,?,?,?)", batch)
+    db.execute("INSERT OR REPLACE INTO route_metadata VALUES('edge_cell_index_version','1')")
+    return db.execute("SELECT COUNT(*) FROM route_edge_cells").fetchone()[0]
+
+
+def snap_route_places(route_db: sqlite3.Connection, progress: bool = False) -> int:
+    """Snap settlement coordinates to nearby nodes using exact composite-grid probes."""
+    cursor = route_db.cursor()
+    places = cursor.execute("SELECT place_id,lat,lon FROM route_places WHERE node_id IS NULL").fetchall()
+    cell_values = (-1, 0, 1)
+    marks = ",".join("?" for _ in range(5))
+    query = "SELECT n.osm_id,n.lat,n.lon FROM route_node_cells c JOIN route_nodes n ON n.osm_id=c.osm_id "
+    center_query = query + f"WHERE c.cell_x IN ({','.join('?' for _ in cell_values)}) " \
+        f"AND c.cell_y IN ({','.join('?' for _ in cell_values)})"
+    full_query = query + f"WHERE c.cell_x IN ({marks}) AND c.cell_y IN ({marks})"
+    snapped_count = 0
+    for index, (place_id, lat, lon) in enumerate(places, start=1):
+        x, y = math.floor(lon / 0.01), math.floor(lat / 0.01)
+        center_x = tuple(x + offset for offset in cell_values)
+        center_y = tuple(y + offset for offset in cell_values)
+        candidates = cursor.execute(center_query, (*center_x, *center_y)).fetchall()
+        snapped = nearest_route_node(lat, lon, candidates)
+        # A 0.01° grid cell is at least ~0.9 km across in India.
+        # If the closest center/adjacent-cell node is within 750 m, no omitted
+        # second-ring cell can contain a closer node. Expand the search otherwise.
+        if snapped is None or snapped[1] > 750.0:
+            cells_x = tuple(x + offset for offset in range(-2, 3))
+            cells_y = tuple(y + offset for offset in range(-2, 3))
+            candidates = cursor.execute(full_query, (*cells_x, *cells_y)).fetchall()
+            snapped = nearest_route_node(lat, lon, candidates)
+        if snapped:
+            cursor.execute("UPDATE route_places SET node_id=?,snap_distance_m=? WHERE place_id=?",
+                           (snapped[0], snapped[1], place_id))
+            snapped_count += 1
+        if index % 1_000 == 0:
+            route_db.commit()
+            if progress:
+                print(f"settlement_snap={index:,}/{len(places):,}", flush=True)
+    route_db.commit()
+    return snapped_count
+
+
+def finalize_route_database(map_path: Path, routes_path: Path, expected_region_codes: tuple[str, ...] | None = None) -> dict:
+    with sqlite3.connect(f"file:{map_path.as_posix()}?mode=ro", uri=True) as map_db:
+        map_metadata = dict(map_db.execute("SELECT key,value FROM map_metadata"))
+    codes = map_metadata.get("region_codes", "IN-TG")
+    if expected_region_codes and codes != ",".join(expected_region_codes):
+        raise ValueError("map database does not match the selected regions")
+    with sqlite3.connect(routes_path) as route_db:
+        required = {row[0] for row in route_db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"route_nodes", "route_edges", "route_node_cells", "route_places", "route_metadata"} <= required:
+            raise ValueError("route database is missing required build tables")
+        source_hash = map_metadata.get("source_sha256", "")
+        route_metadata = dict(route_db.execute("SELECT key,value FROM route_metadata"))
+        if route_metadata.get("source_sha256") not in (None, source_hash):
+            raise ValueError("route database source hash does not match the map database")
+        if route_metadata.get("region_codes") not in (None, codes):
+            raise ValueError("route database regions do not match the map database")
+        snap_route_places(route_db, progress=True)
+        finalize_route_schema(route_db)
+        route_db.executemany("INSERT OR REPLACE INTO route_metadata VALUES(?,?)", [
+            ("schema", "1"), ("source_timestamp", map_metadata.get("source_timestamp", "unknown")),
+            ("source_sha256", source_hash), ("attribution", "© OpenStreetMap contributors, ODbL 1.0"),
+            ("region_codes", codes), ("region_names", map_metadata.get("region_names", "Telangana")),
+            ("scope", route_scope(tuple(map_metadata.get("region_names", "Telangana").split(",")))),
+        ])
+        route_db.commit()
+    return {
+        "route_nodes": route_db_count(routes_path, "route_nodes"),
+        "route_edges": route_db_count(routes_path, "route_edges"),
+        "route_places_total": route_db_count(routes_path, "route_places"),
+        "route_places_snapped": route_db_count(routes_path, "route_places", "node_id IS NOT NULL"),
+    }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("pbf", type=Path, nargs="?", default=ROOT / "data/raw/southern-zone-latest.osm.pbf")
-    parser.add_argument("--output", type=Path, default=ROOT / "data/raw/telangana-map.sqlite")
-    parser.add_argument("--routes-output", type=Path, default=ROOT / "data/raw/telangana-routes.sqlite")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--routes-output", type=Path)
+    parser.add_argument("--finalize-only", action="store_true",
+                        help="snap places and finalize existing map/route databases without parsing the PBF")
+    parser.add_argument("--regions", type=parse_region_codes, default=DEFAULT_REGION_CODES,
+                        metavar="CODE[,CODE...]",
+                        help="India admin-1 codes to include (default: IN-TG; e.g. IN-TG,IN-AP)")
     args = parser.parse_args()
+    default_map, default_routes = default_output_paths(args.regions)
+    args.output = args.output or default_map
+    args.routes_output = args.routes_output or default_routes
+    if args.finalize_only:
+        if not args.output.is_file() or not args.routes_output.is_file():
+            parser.error("--finalize-only requires existing map and route databases")
+        print(json.dumps(finalize_route_database(args.output, args.routes_output, args.regions), indent=2))
+        return
     if not args.pbf.is_file():
         parser.error(f"OSM PBF not found: {args.pbf}")
     if args.output.resolve() == args.routes_output.resolve():
@@ -96,11 +262,8 @@ def main() -> None:
 
     import osmium
     from shapely import contains_xy
-    from shapely.geometry import Polygon
-
     overview = json.loads((ROOT / "data/raw/india-admin1-overview.json").read_text(encoding="utf-8"))
-    tg = next(f for f in overview["features"] if f["code"] == "IN-TG")
-    polygon = Polygon(tg["rings"][0])
+    polygon, region_names = selected_region_geometry(overview, args.regions)
     reader = osmium.io.Reader(str(args.pbf))
     source_as_of = reader.header().get("osmosis_replication_timestamp", "unknown")
     reader.close()
@@ -144,6 +307,8 @@ def main() -> None:
         ("source_url", "https://download.geofabrik.de/asia/india/southern-zone.html"),
         ("source_timestamp", source_as_of),
         ("source_sha256", source_hash.hexdigest()),
+        ("region_codes", ",".join(args.regions)),
+        ("region_names", ",".join(region_names)),
         ("attribution", "© OpenStreetMap contributors, ODbL 1.0"),
     ])
 
@@ -283,31 +448,23 @@ def main() -> None:
     db.execute("PRAGMA optimize")
     db.commit()
     db.close()
-    route_cursor = route_db.cursor()
-    for place_id, lat, lon in route_cursor.execute(
-        "SELECT place_id,lat,lon FROM route_places").fetchall():
-        x, y = math.floor(lon / 0.01), math.floor(lat / 0.01)
-        candidates = route_cursor.execute(
-            "SELECT n.osm_id,n.lat,n.lon FROM route_node_cells c JOIN route_nodes n ON n.osm_id=c.osm_id "
-            "WHERE c.cell_x BETWEEN ? AND ? AND c.cell_y BETWEEN ? AND ?",
-            (x - 2, x + 2, y - 2, y + 2),
-        ).fetchall()
-        snapped = nearest_route_node(lat, lon, candidates)
-        if snapped:
-            route_cursor.execute("UPDATE route_places SET node_id=?,snap_distance_m=? WHERE place_id=?",
-                                 (snapped[0], snapped[1], place_id))
+    snap_route_places(route_db, progress=True)
     finalize_route_schema(route_db)
-    route_db.executemany("INSERT INTO route_metadata VALUES(?,?)", [
+    route_db.executemany("INSERT OR REPLACE INTO route_metadata VALUES(?,?)", [
         ("schema", "1"), ("source_timestamp", source_as_of), ("source_sha256", source_hash.hexdigest()),
         ("attribution", "© OpenStreetMap contributors, ODbL 1.0"),
-        ("scope", "Telangana road segments with at least one endpoint inside the state boundary"),
+        ("region_codes", ",".join(args.regions)),
+        ("region_names", ",".join(region_names)),
+        ("scope", route_scope(region_names)),
     ])
     route_db.commit()
     route_db.close()
     print(json.dumps({
         "source": "OpenStreetMap, ODbL",
         "road_ways_in_context": handler.roads,
-        "road_ways_with_Telangana_nodes": handler.inside_roads,
+        "road_ways_with_selected_region_nodes": handler.inside_roads,
+        "region_codes": args.regions,
+        "region_names": region_names,
         "waterways": handler.waterways,
         "administrative_boundary_ways": handler.boundaries,
         "places_and_facilities": handler.places,

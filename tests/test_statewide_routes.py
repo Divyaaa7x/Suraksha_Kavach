@@ -23,6 +23,8 @@ def route_db(path):
           CREATE TABLE route_crossings(way_id INTEGER PRIMARY KEY,kind TEXT);
           CREATE TABLE route_node_cells(cell_x INTEGER NOT NULL,cell_y INTEGER NOT NULL,osm_id INTEGER NOT NULL,
             PRIMARY KEY(cell_x,cell_y,osm_id)) WITHOUT ROWID;
+          CREATE TABLE route_edge_cells(cell_x INTEGER NOT NULL,cell_y INTEGER NOT NULL,way_id INTEGER NOT NULL,
+            segment_index INTEGER NOT NULL,PRIMARY KEY(cell_x,cell_y,way_id,segment_index)) WITHOUT ROWID;
           CREATE TABLE route_places(place_id INTEGER PRIMARY KEY,kind TEXT,name TEXT,lat REAL,lon REAL,node_id INTEGER,snap_distance_m REAL);
           CREATE TABLE route_metadata(key TEXT PRIMARY KEY,value TEXT);
           CREATE INDEX route_edges_from ON route_edges(u);
@@ -31,10 +33,12 @@ def route_db(path):
           CREATE INDEX route_places_name ON route_places(name COLLATE NOCASE);
         """)
         db.executemany("INSERT INTO route_metadata VALUES(?,?)", [
-            ("schema", "1"), ("source_sha256", "abc"), ("scope", "test route grid")])
+            ("schema", "1"), ("source_sha256", "abc"), ("scope", "test route grid"),
+            ("region_codes", "IN-TG,IN-AP"), ("region_names", "Telangana,Andhra Pradesh")])
         db.executemany("INSERT INTO route_nodes VALUES(?,?,?)", [
             (1, 17.0, 78.0), (2, 17.0, 78.01), (3, 17.01, 78.0), (4, 17.01, 78.01),
             (5, 17.1, 78.0), (6, 17.1, 78.01), (7, 17.2, 78.0), (8, 17.2, 78.01),
+            (9, 17.3, 78.0), (10, 17.3, 78.05),
         ])
         db.executemany("INSERT INTO route_edges VALUES(?,?,?,?,?,?,?,?,?)", [
             (10, 0, 1, 2, 100, 50, 0, 7, 100),  # crossing shortcut
@@ -44,10 +48,14 @@ def route_db(path):
             (14, 0, 3, 4, 100, 50, -1, 7, None), # reverse-only direction
             (15, 0, 5, 6, 1000, 40, 1, 1, None), # disconnected light-only segment
             (16, 0, 7, 8, 1000, 40, 0, 7, None), # separate disconnected component
+            (17, 0, 9, 10, 5000, 50, 0, 7, None), # long segment indexed along its interior
         ])
         db.executemany("INSERT INTO route_node_cells VALUES(?,?,?)", [
             (int(lon // 0.01), int(lat // 0.01), node_id)
             for node_id, lat, lon in db.execute("SELECT osm_id,lat,lon FROM route_nodes")
+        ])
+        db.executemany("INSERT INTO route_edge_cells VALUES(?,?,?,?)", [
+            (cell_x, 1730, 17, 0) for cell_x in range(7800, 7806)
         ])
         db.execute("INSERT INTO route_crossings VALUES(100,'bridge')")
         db.execute("INSERT INTO route_places VALUES(1,'town','Alpha',17,78,1,2)")
@@ -143,6 +151,14 @@ def test_coordinate_route_snaps_to_road_and_returns_partial_segment_geometry(rou
     assert "turn-by-turn" in result["caveat"]
 
 
+def test_coordinate_route_finds_long_segment_when_endpoints_are_outside_snap_cells(routes):
+    result = routes.compute_coordinates(17.3, 78.025, 17.3, 78.027,
+                                        policy="unverified_warning", max_snap_m=100)
+    assert result["result"] == "ROUTE_CANDIDATE"
+    assert result["routes"][0]["edges"] == ["R17.0"]
+    assert result["routes"][0]["distance_m"] == pytest.approx(200, abs=1)
+
+
 def test_coordinate_route_preserves_crossing_policy_and_statuses(routes):
     strict = routes.compute_coordinates(17.0, 78.002, 17.0, 78.008, max_snap_m=1000)
     assert strict["result"] == "ROUTE_CANDIDATE"
@@ -184,7 +200,8 @@ def test_coordinate_route_reports_outside_coverage_and_missing_grid(routes, tmp_
 def test_coordinate_route_limits_input_and_graph_expansion(routes):
     invalid = routes.compute_coordinates(91, 0, 17, 78)
     assert "error" in invalid
-    limited = routes.compute_coordinates(17, 78, 17.01, 78.01, max_snap_m=1500, max_expanded_nodes=1)
+    limited = routes.compute_coordinates(17.1, 78.002, 17.2, 78.005,
+                                         max_snap_m=1000, max_expanded_nodes=1)
     assert limited["result"] == "SEARCH_LIMIT_REACHED"
 
 
@@ -209,7 +226,10 @@ def test_signed_pack_hash_enables_search_and_web_route_endpoints(tmp_path):
                extra_files={"offline_map.json": json.dumps({"routes_database_sha256": digest}).encode()},
                source_class="SIMULATED")
     client = TestClient(create_app(signed_pack, tmp_path / "hub.sqlite", routes_db_path=route_path))
-    assert client.get("/v1/assets").json()["statewide_routes_available"] is True
+    assets = client.get("/v1/assets").json()
+    assert assets["statewide_routes_available"] is True
+    assert assets["statewide_route_regions"] == ["IN-TG", "IN-AP"]
+    assert assets["statewide_route_region_names"] == ["Telangana", "Andhra Pradesh"]
     assert client.get("/v1/routes/places", params={"q": "alp"}).json()[0]["node_id"] == "1"
     route = client.post("/v1/statewide/routes/compute", json={
         "origin": "1", "destination": "2", "policy": "unverified_warning",

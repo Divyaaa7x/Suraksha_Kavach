@@ -74,7 +74,7 @@ class KavachApp : Application() {
                 pack.offlineMap?.let { metadata ->
                     var current = ready
                     try {
-                        val offlineMap = installOfflineMap(metadata.archiveSha256, metadata.databaseSha256, metadata.databaseBytes)
+                        val offlineMap = installOfflineMap(metadata)
                         current = current.copy(offlineMapDatabase = offlineMap)
                     } catch (e: Exception) {
                         Log.e("KavachApp", "Offline Telangana map initialization failed", e)
@@ -85,8 +85,7 @@ class KavachApp : Application() {
                         metadata.routesDatabaseBytes != null) {
                         try {
                             val routes = installOfflineRoutes(
-                                metadata.routesArchiveSha256, metadata.routesDatabaseSha256,
-                                metadata.routesDatabaseBytes,
+                                metadata,
                             )
                             current = current.copy(offlineRouteDatabase = routes)
                         } catch (e: Exception) {
@@ -103,25 +102,29 @@ class KavachApp : Application() {
         }, "pack-loader").start()
     }
 
-    private fun installOfflineMap(archiveHash: String, databaseHash: String, expectedBytes: Long): File {
+    private fun installOfflineMap(metadata: org.kavach.pack.OfflineMapMetadata): File {
         return installCompressedDatabase(
-            "maps/telangana-map.mapdata", "telangana-map", archiveHash, databaseHash, expectedBytes,
+            metadata.mapAssetPath, "telangana-map", metadata.archiveSha256, metadata.databaseSha256,
+            metadata.databaseBytes,
             ::verifyOfflineMapDatabase,
         )
     }
 
-    private fun installOfflineRoutes(archiveHash: String, databaseHash: String, expectedBytes: Long): File? {
+    private fun installOfflineRoutes(metadata: org.kavach.pack.OfflineMapMetadata): File? {
+        val archiveHash = requireNotNull(metadata.routesArchiveSha256)
+        val databaseHash = requireNotNull(metadata.routesDatabaseSha256)
+        val expectedBytes = requireNotNull(metadata.routesDatabaseBytes)
         val cached = File(filesDir, "telangana-routes-$databaseHash.sqlite")
         if (cached.isFile && cached.length() == expectedBytes && sha256(cached) == databaseHash) {
             verifyOfflineRouteDatabase(cached)
             return cached
         }
         val bundled = try {
-            assets.open("maps/telangana-routes.mapdata")
+            assets.open(metadata.routesAssetPath)
         } catch (_: java.io.FileNotFoundException) {
             null
         }
-        val external = File(filesDir, "maps/telangana-routes.mapdata")
+        val external = File(filesDir, metadata.routesAssetPath)
         val source = bundled ?: if (external.isFile) FileInputStream(external) else null
         if (source == null) {
             Log.i("KavachApp", "Statewide offline route archive is not installed; pilot routes remain available")

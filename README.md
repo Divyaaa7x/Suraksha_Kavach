@@ -6,9 +6,9 @@ Offline-first, human-approved decision support for flood-related road access in 
 
 ## Try the Android prototype
 
-The V6 working-branch demo APK is built at [`android/app/build/outputs/apk/demo/debug/app-demo-debug.apk`](android/app/build/outputs/apk/demo/debug/app-demo-debug.apk) (about 440 MB). It includes the map and statewide route archives and was installed on a Pixel 8a for a scoped UI and LAN-sync check. This local APK is a debug build, not a signed GitHub release. Earlier published prereleases remain available in the [GitHub Releases](https://github.com/Divyaaa7x/Suraksha_Kavach/releases) page; they do not contain this V6 work.
+A local V6.1 DemoDebug APK was built at `android/app/build/outputs/apk/demo/debug/app-demo-debug.apk` (940,019,983 bytes). It embeds a combined Telangana + Andhra Pradesh offline map and route archive and was installed on a Pixel 8a. Atlas, Regions, offline map, place search, Directions, and Analysis were opened on-device. A previous Hyderabad→Warangal offline route attempt ended at the app's search limit, so this is a verified prototype build, not a working statewide directions release. The APK and combined archives are local build outputs and are not checked into this repository or published as a GitHub release. Earlier prereleases remain available in the [GitHub Releases](https://github.com/Divyaaa7x/Suraksha_Kavach/releases) page; they do not contain this V6.1 work.
 
-This is a **demo/debug prototype**, not an operational or emergency-response app. It uses synthetic demo identities; statewide crossing statuses are unverified; route results need human field verification and are not navigation guidance. A real Hyderabad–Warangal offline route search hit its bounded search limit. A fresh GNSS fix, Nearby transfer with a second phone, and 2 GB device performance were not verified. See the [V6 implementation report](V6_IMPLEMENTATION_REPORT.md) and [feature matrix](V6_FEATURE_IMPLEMENTATION_MATRIX.md) for test evidence and limitations.
+This is a **demo/debug prototype**, not an operational or emergency-response app. It uses synthetic demo identities; statewide crossing statuses are unverified; route results need human field verification and are not navigation guidance. A real Hyderabad–Warangal offline route search hit its bounded search limit. A fresh GNSS fix, Nearby transfer with a second phone, and 2 GB device performance were not verified. See the [V6.1 implementation report](V6_1_IMPLEMENTATION_REPORT.md), [device test report](V6_1_DEVICE_TEST_REPORT.md), and [feature matrix](V6_1_FEATURE_MATRIX.md) for evidence and limitations.
 
 ## Kavach Maps interface
 
@@ -34,6 +34,10 @@ The Pixel 8a smoke check verified map rendering, pilot route preview, menu navig
 - **Evidence handling:** Ed25519-signed observations and approvals, offline trust registry, immutable events, duplicate/replay rejection, and signed pack/hash validation.
 - **Map pack:** The India overview uses Natural Earth reference boundaries. Telangana detail is drawn from a spatially indexed OpenStreetMap Southern Zone snapshot, including 532,186 mapped road ways with Telangana nodes, nearby border context, waterways, places/facilities and available administrative boundary ways. The V6 APK embeds the 68.5 MB map archive and 244.2 MB compressed statewide route archive; these generated artifacts are not committed to Git. The state graph has 3.9 million nodes and 4.2 million directed edges. A long Hyderabad–Warangal coordinate route did not complete within the configured search bound, so the packaged graph does not yet establish production-ready statewide routing. Coverage reflects source mapping and is not a field survey. OSM tags do not establish crossing passability.
 - **Synthetic fixture:** A small invented graph used for deterministic golden tests and clearly labelled demo flows.
+
+### V6.1 regional data build
+
+A pinned Southern Zone OSM build for Telangana plus Andhra Pradesh is generated outside Git; the combined map and route SQLite databases contain about 1.86 million map roads and 9.61 million route nodes / 10.20 million directed edges. Signed compressed archives (about 155 MB map and 589 MB routing) are stored at `D:\Suraksha_Kavach_V6_1_Data\maps` on the build machine and are not included in this repository. Four real-graph city-pair probes produced no route or hit the fixed 50,000-node cap. Do not treat the package as working statewide directions until those routing failures are fixed and validated.
 
 ## Important limits
 

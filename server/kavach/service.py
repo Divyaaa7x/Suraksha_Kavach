@@ -99,7 +99,9 @@ class Hub:
                 if same:
                     return {"status": "duplicate", "event_id": body["event_id"]}
                 return self._reject("event_id reused with different content")
-            received = now_iso()
+            # Preserve ordering when multiple events arrive in the same second. Status
+            # resolution chooses the newest approval by this server receipt timestamp.
+            received = datetime.now(timezone.utc).isoformat(timespec="microseconds")
             self.db.execute(
                 "INSERT INTO events(event_id,kind,asset_id,body_json,signature,key_id,received_at) VALUES(?,?,?,?,?,?,?)",
                 (body["event_id"], kind, body["asset_id"], json.dumps(body, sort_keys=True), signature, key_id, received))

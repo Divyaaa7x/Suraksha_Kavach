@@ -42,30 +42,52 @@ data class Fix(
     }
 }
 
+sealed interface FixResult {
+    data class Acquired(val fix: Fix) : FixResult
+    data class Failed(val reason: Reason) : FixResult
+
+    enum class Reason { PROVIDER_DISABLED, TIMED_OUT, NO_VALID_FIX }
+}
+
+internal fun gpsFailureMessage(reason: FixResult.Reason, timeoutMs: Long): String = when (reason) {
+    FixResult.Reason.PROVIDER_DISABLED -> "Turn on device Location and retry GPS."
+    FixResult.Reason.TIMED_OUT -> "No GPS fix within ${timeoutMs / 1_000}s. Move outdoors and retry."
+    FixResult.Reason.NO_VALID_FIX -> "GPS returned no fresh, accurate fix. Wait outdoors and retry."
+}
+
 object Gps {
     /**
      * Ask the GNSS receiver for one fix. Works without mobile data. Returns null if no fix arrives
      * within [timeoutMs] (e.g. indoors) rather than guessing a position.
      */
     @SuppressLint("MissingPermission") // the caller checks the location permission first
-    suspend fun oneFix(context: Context, timeoutMs: Long = 20_000): Fix? {
+    suspend fun requestOneFix(context: Context, timeoutMs: Long = 20_000): FixResult {
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) return null
-        return withTimeoutOrNull(timeoutMs) {
+        if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER))
+            return FixResult.Failed(FixResult.Reason.PROVIDER_DISABLED)
+        var invalidFixSeen = false
+        val result = withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
                 val listener = object : LocationListener {
                     override fun onLocationChanged(loc: Location) {
-                        if (!loc.hasAccuracy()) return
+                        if (!loc.hasAccuracy()) { invalidFixSeen = true; return }
                         val fix = Fix(loc.latitude, loc.longitude, loc.accuracy.toDouble(), loc.time,
                             loc.elapsedRealtimeNanos)
-                        if (!fix.isFresh()) return
+                        if (!fix.isFresh()) { invalidFixSeen = true; return }
                         lm.removeUpdates(this)
-                        if (cont.isActive) cont.resume(fix)
+                        if (cont.isActive) cont.resume(FixResult.Acquired(fix))
                     }
                 }
                 lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0L, 0f, listener, Looper.getMainLooper())
                 cont.invokeOnCancellation { lm.removeUpdates(listener) }
             }
         }
+        return result ?: FixResult.Failed(
+            if (invalidFixSeen) FixResult.Reason.NO_VALID_FIX else FixResult.Reason.TIMED_OUT,
+        )
     }
+
+    /** Compatibility helper for callers that only need a nullable fresh fix. */
+    suspend fun oneFix(context: Context, timeoutMs: Long = 20_000): Fix? =
+        (requestOneFix(context, timeoutMs) as? FixResult.Acquired)?.fix
 }

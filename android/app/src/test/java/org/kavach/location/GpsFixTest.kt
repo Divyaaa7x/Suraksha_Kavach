@@ -41,4 +41,11 @@ class GpsFixTest {
         assertFalse(fix(wallAgeMillis = -6_000).isFresh(elapsedNow, wallNow))
         assertFalse(fix(wallAgeMillis = 121_000).isFresh(elapsedNow, wallNow))
     }
+
+    @Test
+    fun gpsFailureMessagesDistinguishProviderTimeoutAndInvalidFix() {
+        assertTrue(gpsFailureMessage(FixResult.Reason.PROVIDER_DISABLED, 20_000).contains("Turn on device Location"))
+        assertTrue(gpsFailureMessage(FixResult.Reason.TIMED_OUT, 20_000).contains("20s"))
+        assertTrue(gpsFailureMessage(FixResult.Reason.NO_VALID_FIX, 20_000).contains("fresh, accurate"))
+    }
 }

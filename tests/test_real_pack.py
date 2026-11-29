@@ -3,12 +3,24 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from kavach.api import create_app
+from kavach.api import create_app, offline_map_archive_path
 from kavach.graph import UNKNOWN
 from kavach.pack import load_pack
 
 ROOT = Path(__file__).resolve().parents[1]
 REAL = ROOT / "data" / "packs" / "kavach-osm-medak-kamareddy"
+
+
+def test_offline_map_path_uses_signed_regional_slug_and_external_release_asset(tmp_path):
+    release_data = tmp_path / "release-data"
+    asset_root = tmp_path / "apk-assets"
+    regional = release_data / "maps" / "tg-ap-map.mapdata"
+    regional.parent.mkdir(parents=True)
+    regional.write_bytes(b"regional")
+    assert offline_map_archive_path(
+        {"region_codes": ["IN-TG", "IN-AP"]}, release_data, asset_root,
+    ) == regional
+    assert offline_map_archive_path({}, None, asset_root) == asset_root / "maps" / "telangana-map.mapdata"
 
 
 def test_real_pack_verifies_and_is_osm_sourced():

@@ -1,0 +1,5 @@
+# V6.1 Hyderabad Routing Tests
+
+The focused routing unit suite passed (15 tests within the 26-test builder/routing run). The combined TG+AP graph has since been built and integrity-checked. After reducing the coordinate snap-cell radius, Hyderabad→Warangal and Hyderabad→Vijayawada snap successfully but return `NO_ROUTE` after 5 and 4 node expansions; this suggests the selected road segments are disconnected or directionally unusable and needs investigation. Vijayawada→Guntur and Vijayawada→Visakhapatnam hit the 50,000-node cap in about 7–9s. None is a passing route. Earlier Telangana-only Hyderabad→Warangal graph search hit the same expansion bound in 12.44s.
+
+The requested locality pairs (Uppal–HITEC City, Uppal–Gachibowli, Secunderabad–Charminar, Kukatpally–LB Nagar, Miyapur–Financial District, Nagole–Airport, ECIL–Madhapur, Nagaram–Secunderabad, Dilsukhnagar–Kondapur, Financial District–Airport, Tarnaka–HITEC City, Mehdipatnam–Gachibowli) have not each been run against the real graph in this pass. No route distance, duration, geometry accuracy, or restrictions are asserted for them.

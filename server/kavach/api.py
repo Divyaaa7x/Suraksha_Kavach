@@ -187,6 +187,21 @@ class OpsVerifyRequest(BaseModel):
     rationale: str = Field(min_length=1, max_length=512)
 
 
+def offline_map_archive_path(metadata: dict, release_data: str | Path | None = None,
+                             asset_root: Path | None = None) -> Path:
+    codes = metadata.get("region_codes", ["IN-TG"])
+    slug = "telangana" if codes == ["IN-TG"] else "-".join(
+        str(code).removeprefix("IN-").lower() for code in codes
+    )
+    filename = f"{slug}-map.mapdata"
+    if release_data:
+        regional = Path(release_data) / "maps" / filename
+        if regional.is_file():
+            return regional
+    root = asset_root or ROOT / "android" / "app" / "src" / "main" / "assets"
+    return root / "maps" / filename
+
+
 def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
                demo_approvals_enabled: bool | None = None,
                hub_token: str | None = None,
@@ -217,7 +232,7 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
     app.state.hub = hub
     app.state.operations = operations
     map_meta = Path(pack_dir) / "offline_map.json"
-    map_asset = ROOT / "android" / "app" / "src" / "main" / "assets" / "maps" / "telangana-map.mapdata"
+    map_asset = offline_map_archive_path(offline_meta, os.environ.get("KAVACH_RELEASE_DATA_DIR"))
     map_cache = Path(os.environ.get("KAVACH_MAP_CACHE", Path(tempfile.gettempdir()) / "suraksha-kavach-map"))
     app.state.offline_map = OfflineMap(map_asset, map_meta, map_cache) if map_meta.is_file() and map_asset.is_file() else None
     app.add_middleware(GZipMiddleware, minimum_size=1024)
@@ -404,6 +419,8 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
     @app.get("/v1/assets")
     def assets():
         g = hub.graph
+        map_metadata = app.state.offline_map.metadata if app.state.offline_map else {}
+        route_metadata = hub.statewide_routes.metadata if hub.statewide_routes else {}
         return {
             "source_class": g.source_class,
             "crossings": [{"crossing_id": c.crossing_id, "kind": c.kind, "restrict_to": sorted(c.restrict_to)}
@@ -411,6 +428,10 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
             "nodes": [n.__dict__ for n in g.nodes.values()],
             "edges": [e.__dict__ for e in g.edges.values()],
             "statewide_routes_available": hub.statewide_routes is not None,
+            "offline_map_regions": map_metadata.get("region_codes", ["IN-TG"] if app.state.offline_map else []),
+            "offline_map_region_names": map_metadata.get("region_names", ["Telangana"] if app.state.offline_map else []),
+            "statewide_route_regions": route_metadata.get("region_codes", "IN-TG").split(",") if hub.statewide_routes else [],
+            "statewide_route_region_names": route_metadata.get("region_names", "Telangana").split(",") if hub.statewide_routes else [],
         }
 
     @app.get("/v1/features")
@@ -429,14 +450,14 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
         return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
 
     @app.get("/v1/offline-map")
-    def offline_map(west: float = Query(ge=76.9, le=82.1), south: float = Query(ge=15.4, le=20.4),
-                    east: float = Query(ge=76.9, le=82.1), north: float = Query(ge=15.4, le=20.4),
+    def offline_map(west: float = Query(ge=74.0, le=86.0), south: float = Query(ge=7.0, le=24.0),
+                    east: float = Query(ge=74.0, le=86.0), north: float = Query(ge=7.0, le=24.0),
                     zoom: int = Query(ge=6, le=16)):
         source = app.state.offline_map
         if source is None:
-            raise HTTPException(404, "offline Telangana display map is not installed")
-        if west >= east or south >= north or east - west > 5.2 or north - south > 5.2:
-            raise HTTPException(422, "map viewport is outside the supported Telangana area")
+            raise HTTPException(404, "offline regional display map is not installed")
+        if west >= east or south >= north or east - west > 10.5 or north - south > 8.5:
+            raise HTTPException(422, "map viewport is outside the supported regional area")
         return JSONResponse(source.query(west, south, east, north, zoom))
 
     @app.get("/v1/status")

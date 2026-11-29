@@ -1,0 +1,5 @@
+# V6.1 Andhra Pradesh Coverage Report
+
+The combined `IN-TG,IN-AP` map and route databases have now been generated outside Git from the pinned Geofabrik Southern Zone OSM extract and passed SQLite integrity checks. Map metadata names Telangana and Andhra Pradesh; graph counts are 9,609,765 nodes and 10,199,224 edges across the selected state regions. This establishes generated source-data coverage, not complete or field-verified AP coverage. The archive has not yet been installed and visually checked on the Pixel.
+
+One AP-internal coordinate probe (Vijayawada→Guntur) and one longer AP probe (Vijayawada→Visakhapatnam) returned `SEARCH_LIMIT_REACHED` at 50,000 expansions (~7–9s). Hyderabad→Vijayawada snapped but returned `NO_ROUTE` after 4 expansions, so interstate route connectivity is not proven. All 14 requested AP city-pair tests remain unrun. Signed TG+AP archives are generated outside Git and were embedded in a Pixel-installed APK; route coverage still fails validation. A full package manager is not implemented.

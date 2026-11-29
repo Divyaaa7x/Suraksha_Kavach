@@ -37,6 +37,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -177,6 +178,10 @@ internal fun MapScreen(vm: KavachViewModel) {
     val graph = vm.graph() ?: return
     val areas = vm.indiaAreas()
     val selectedArea = areas.firstOrNull { it.code == vm.selectedMapArea }
+    val offlineRegions = vm.offlineMapRegions()
+    val offlineCodes = offlineRegions.map { it.first }.toSet()
+    val offlineAreas = areas.filter { it.code in offlineCodes }
+    val activeMapArea = selectedArea?.takeIf { it.code in offlineCodes } ?: offlineAreas.firstOrNull()
     val mapHeight = (LocalConfiguration.current.screenHeightDp * .45f).coerceIn(280f, 420f).dp
     val crossingOptions = remember(graph) {
         graph.crossings.keys.sorted().map { id -> id to "$id · ${graph.crossings[id]?.kind ?: "crossing"}" }
@@ -189,22 +194,25 @@ internal fun MapScreen(vm: KavachViewModel) {
                 NodePicker("State or UT", areas.map { it.code to it.name },
                     vm.selectedMapArea) { vm.selectedMapArea = it }
             }
-            Text(if (selectedArea?.code == "IN-TG") "Telangana offline road map · routes for Medak and Kamareddy"
+            Text(if (selectedArea != null && selectedArea.code in offlineCodes) "${selectedArea.name} offline road map · ${vm.offlineCoverageLabel()} coverage"
                 else "Reference boundary only · no local road map installed",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
     if (vm.showLocalDetail) {
-        Section("Telangana · offline map") {
+        Section("${activeMapArea?.name ?: "Regional"} · offline map") {
             OutlinedButton(onClick = { vm.showLocalDetail = false }) { Text("India") }
             val ready = packState as? PackState.Ready
             val mapDatabase = ready?.offlineMapDatabase
-            val telangana = areas.firstOrNull { it.code == "IN-TG" }
-            if (mapDatabase != null && telangana != null) {
+            if (offlineAreas.size > 1) {
+                NodePicker("Offline region", offlineAreas.map { it.code to it.name },
+                    activeMapArea?.code.orEmpty()) { vm.selectedMapArea = it }
+            }
+            if (mapDatabase != null && activeMapArea != null) {
                 TelanganaOfflineMap(
                     database = mapDatabase,
-                    state = telangana,
+                    state = activeMapArea,
                     graph = graph,
                     statuses = vm.statuses,
                     selectedCrossing = vm.selectedCrossing,
@@ -268,13 +276,13 @@ internal fun MapScreen(vm: KavachViewModel) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp))
-                Text(if (vm.hasOfflineStatewideRoutes()) "Offline route graph: Telangana · OSM"
+                Text(if (vm.hasOfflineStatewideRoutes()) "Offline route graph: ${vm.offlineCoverageLabel()} · OSM"
                     else "Route analysis: Medak and Kamareddy",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                Text(ready?.offlineMapError?.let { "Telangana detail map unavailable · pilot map shown" }
-                    ?: "Preparing Telangana detail map · pilot map available",
+                Text(ready?.offlineMapError?.let { "Regional detail map unavailable · pilot map shown" }
+                    ?: "Preparing regional detail map · pilot map available",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 RealMap(graph, vm.features(), vm.statuses, vm.selectedCrossing,
@@ -354,7 +362,10 @@ internal fun ReportScreen(vm: KavachViewModel, onRequestLocation: () -> Unit) {
             Modifier.padding(top = 6.dp),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-            Button(onClick = onRequestLocation) { Text("Get GPS fix") }
+            Button(onClick = onRequestLocation, enabled = !vm.gpsRequestActive) {
+                Text(if (vm.gpsRequestActive) "Acquiring GPS…" else "Get GPS fix")
+            }
+            if (vm.gpsRequestActive) TextButton(onClick = vm::cancelFixRequest) { Text("Cancel") }
             Button(onClick = { vm.submitObservation(asset, type, note) }, enabled = asset.isNotBlank()) {
                 Text("Save report")
             }
@@ -386,7 +397,7 @@ internal fun RoutesScreen(vm: KavachViewModel, destinationId: String? = null, on
     var statewideMode by remember(graph) { mutableStateOf(hasStatewideRoutes) }
     if (hasStatewideRoutes) Section("Routing coverage") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = statewideMode, onClick = { statewideMode = true }, label = { Text("Telangana offline") })
+            FilterChip(selected = statewideMode, onClick = { statewideMode = true }, label = { Text("${vm.offlineCoverageLabel()} offline") })
             FilterChip(selected = !statewideMode, onClick = { statewideMode = false }, label = { Text("Pilot") })
         }
     }
@@ -466,7 +477,7 @@ private fun StatewideRoutesScreen(vm: KavachViewModel, onShowMap: () -> Unit) {
     var destinationQuery by remember { mutableStateOf(vm.statewideDestination?.name.orEmpty()) }
     var vehicle by remember { mutableStateOf("light") }
     var policy by remember { mutableStateOf(Policy.STRICT) }
-    Section("Telangana · offline route planning") {
+    Section("${vm.offlineCoverageLabel()} · offline route planning") {
         Text("Search mapped places. Unknown crossings are blocked in strict mode; warning routes include uncertain crossings and require human review.",
             style = MaterialTheme.typography.bodySmall)
         RoutePlaceSearch("From", originQuery, vm.statewideOriginSearchResults, vm.statewideOrigin,
@@ -647,7 +658,10 @@ internal fun FieldTasksScreen(vm: KavachViewModel, onRequestLocation: () -> Unit
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Observed crossing status", Modifier.padding(top = 8.dp), fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = onRequestLocation) { Text("Add GPS location") }
+                    OutlinedButton(onClick = onRequestLocation, enabled = !vm.gpsRequestActive) {
+                        Text(if (vm.gpsRequestActive) "Acquiring GPS…" else "Add GPS location")
+                    }
+                    if (vm.gpsRequestActive) TextButton(onClick = vm::cancelFixRequest) { Text("Cancel") }
                     Text(if (fix == null) "Location required" else if (hasFreshFix)
                         "±${fix.accuracyM.toInt()} m · ${fixAgeS}s old" else "GPS fix expired",
                         style = MaterialTheme.typography.labelSmall)

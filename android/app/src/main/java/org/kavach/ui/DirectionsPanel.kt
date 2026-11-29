@@ -233,7 +233,7 @@ fun DirectionsPanel(
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (vm.coordinateRouteBusy) "Finding offline route…" else "Find offline Telangana route") }
+                ) { Text(if (vm.coordinateRouteBusy) "Finding offline route…" else "Find offline regional route") }
                 vm.coordinateRoute?.let { result ->
                     if (result.result == "ROUTE_CANDIDATE") {
                         Text("Offline route · ${((result.distanceM ?: 0.0) / 1000).let { "%.1f".format(it) }} km · ${((result.travelTimeS ?: 0.0) / 60).roundToInt()} min",

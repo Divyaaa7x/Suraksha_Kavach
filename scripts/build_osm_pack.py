@@ -57,20 +57,41 @@ WATER_KINDS = {"river", "stream", "canal", "drain"}
 CROSSING_TAGS = ("bridge", "culvert", "ford")
 
 
-def routes_asset_path() -> Path:
-    """Choose the opt-in release-data directory, otherwise the ordinary APK asset path."""
-    if "KAVACH_RELEASE_DATA_DIR" in os.environ:
-        return Path(os.environ["KAVACH_RELEASE_DATA_DIR"]) / "maps" / "telangana-routes.mapdata"
-    return ANDROID_ROUTES
+def regional_asset_path(kind: str, region_codes: list[str] | tuple[str, ...] = ("IN-TG",)) -> Path:
+    """Place regional archives outside Git when a release-data directory is configured."""
+    if kind not in {"map", "routes"}:
+        raise ValueError("kind must be 'map' or 'routes'")
+    slug = "telangana" if tuple(region_codes) == ("IN-TG",) else "-".join(
+        code.removeprefix("IN-").lower() for code in region_codes
+    )
+    filename = f"{slug}-{kind}.mapdata"
+    root = Path(os.environ["KAVACH_RELEASE_DATA_DIR"]) if "KAVACH_RELEASE_DATA_DIR" in os.environ else (
+        ROOT / "android" / "app" / "src" / "main" / "assets"
+    )
+    return root / "maps" / filename
+
+
+def map_asset_path(region_codes: list[str] | tuple[str, ...] = ("IN-TG",)) -> Path:
+    return regional_asset_path("map", region_codes)
+
+
+def routes_asset_path(region_codes: list[str] | tuple[str, ...] = ("IN-TG",)) -> Path:
+    return regional_asset_path("routes", region_codes)
+
+
+def map_database_regions(path: Path) -> list[str]:
+    with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True) as connection:
+        metadata = dict(connection.execute("SELECT key,value FROM map_metadata"))
+    return metadata.get("region_codes", "IN-TG").split(",")
 
 
 LICENSES = """REAL DATA PACK, built from OpenStreetMap.
 (c) OpenStreetMap contributors. Data is available under the Open Database License (ODbL) 1.0:
 https://www.openstreetmap.org/copyright  — keep this attribution with any map or export.
 Extract: Overpass API, bbox 17.95,78.05 to 18.45,78.55 (Medak / Kamareddy area), retrieved 2026-11-19.
-Offline display map: Southern Zone Geofabrik extract downloaded 2026-11-20 (OSM data through
-2026-11-18), spatially indexed to Telangana and nearby border context. The statewide display map
-does not expand the signed routing graph. Source download: https://download.geofabrik.de/asia/india/southern-zone.html
+Offline display map and route graph: the same pinned Geofabrik Southern Zone OSM extract, spatially
+indexed to the selected region codes. The exact source timestamp and SHA-256 are bound into
+offline_map.json. Source download: https://download.geofabrik.de/asia/india/southern-zone.html
 Crossing tags (bridge=*, culvert=*, ford=*) are mapping data, not inspection results.
 Nothing in this pack was produced by a field inspection. Every crossing starts as UNKNOWN.
 
@@ -101,6 +122,12 @@ def build_offline_map_metadata(map_db: Path, map_archive: Path, routes_db: Path,
         "archive_bytes": map_archive.stat().st_size,
         "source": "OpenStreetMap South India Geofabrik extract, ODbL",
     }
+    with sqlite3.connect(f"file:{map_db.as_posix()}?mode=ro", uri=True) as map_connection:
+        map_source = dict(map_connection.execute("SELECT key,value FROM map_metadata"))
+    metadata["region_codes"] = map_source.get("region_codes", "IN-TG").split(",")
+    metadata["region_names"] = map_source.get("region_names", "Telangana").split(",")
+    metadata["source_timestamp"] = map_source.get("source_timestamp", "unknown")
+    metadata["source_sha256"] = map_source.get("source_sha256", "")
     if routes_db.is_file():
         routes_archive.parent.mkdir(parents=True, exist_ok=True)
         with routes_db.open("rb") as source, routes_archive.open("wb") as target:
@@ -108,12 +135,15 @@ def build_offline_map_metadata(map_db: Path, map_archive: Path, routes_db: Path,
                 shutil.copyfileobj(source, compressed, length=1024 * 1024)
         with sqlite3.connect(routes_db) as route_connection:
             route_source = dict(route_connection.execute("SELECT key,value FROM route_metadata"))
-        with sqlite3.connect(f"file:{map_db.as_posix()}?mode=ro", uri=True) as map_connection:
-            map_source = dict(map_connection.execute("SELECT key,value FROM map_metadata")).get("source_sha256")
+        route_codes = route_source.get("region_codes", "IN-TG").split(",")
+        if route_codes != metadata["region_codes"]:
+            routes_archive.unlink(missing_ok=True)
+            raise ValueError("statewide route and display databases cover different regions")
+        map_source_hash = map_source.get("source_sha256")
         route_source_hash = route_source.get("source_sha256", "")
         if (not re.fullmatch(r"[0-9a-f]{64}", route_source_hash)
-                or not re.fullmatch(r"[0-9a-f]{64}", map_source or "")
-                or route_source_hash != map_source):
+                or not re.fullmatch(r"[0-9a-f]{64}", map_source_hash or "")
+                or route_source_hash != map_source_hash):
             routes_archive.unlink(missing_ok=True)
             raise ValueError("statewide route and display databases are from different OSM extracts")
         metadata.update({
@@ -311,7 +341,9 @@ def main() -> None:
         raise FileNotFoundError(
             f"{TELANGANA_MAP} missing; build it with `python scripts/build_telangana_map.py <south-zone.osm.pbf>`"
         )
-    map_metadata = build_offline_map_metadata(TELANGANA_MAP, ANDROID_MAP, TELANGANA_ROUTES, routes_asset_path())
+    region_codes = map_database_regions(TELANGANA_MAP)
+    map_metadata = build_offline_map_metadata(TELANGANA_MAP, map_asset_path(region_codes),
+                                              TELANGANA_ROUTES, routes_asset_path(region_codes))
 
     out = build_pack(OUT, graph, policy, pack_version=PACK_VERSION, licenses_text=LICENSES,
                      extra_files={"features.json": features_json, "criticality.json": crit_json,

@@ -358,9 +358,17 @@ class OfflineRouteStore(private val file: File) {
             "JOIN route_nodes u ON u.osm_id=e.u JOIN route_nodes v ON v.osm_id=e.v " +
             "WHERE e.u IN (SELECT osm_id FROM route_node_cells WHERE cell_x BETWEEN ? AND ? AND cell_y BETWEEN ? AND ?) " +
             "OR e.v IN (SELECT osm_id FROM route_node_cells WHERE cell_x BETWEEN ? AND ? AND cell_y BETWEEN ? AND ?)"
+        val bounds = arrayOf((x - cells).toString(), (x + cells).toString(),
+            (y - cells).toString(), (y + cells).toString())
+        val hasEdgeCells = db.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='route_edge_cells'", null,
+        ).use { it.moveToFirst() }
+        val candidateSql = if (hasEdgeCells) sql +
+            " OR EXISTS (SELECT 1 FROM route_edge_cells s WHERE s.way_id=e.way_id AND " +
+            "s.segment_index=e.segment_index AND s.cell_x BETWEEN ? AND ? AND s.cell_y BETWEEN ? AND ?)" else sql
+        val args = if (hasEdgeCells) bounds + bounds + bounds else bounds + bounds
         var nearest: Snap? = null
-        db.rawQuery(sql, arrayOf((x - cells).toString(), (x + cells).toString(), (y - cells).toString(), (y + cells).toString(),
-            (x - cells).toString(), (x + cells).toString(), (y - cells).toString(), (y + cells).toString())).use { rows ->
+        db.rawQuery(candidateSql, args).use { rows ->
             while (rows.moveToNext()) {
                 val way = rows.getLong(0)
                 val segment = rows.getInt(1)
