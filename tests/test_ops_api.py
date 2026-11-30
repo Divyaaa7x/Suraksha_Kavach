@@ -18,12 +18,18 @@ PACK = ROOT / "data" / "packs" / "kavach-osm-medak-kamareddy"
 WARNING = ROOT / "data" / "fixtures" / "imd-2024-kamareddy-archived-warning.json"
 
 
+def local_client(db: Path, demo: bool) -> TestClient:
+    """A client on the hub machine itself; privileged ops are refused elsewhere without actor tokens."""
+    return TestClient(create_app(PACK, db, demo_approvals_enabled=demo),
+                      base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+
+
 def signed(body: dict, key_id: str) -> dict:
     return {**body, "signature": sign_body(body, demo_signing_key(key_id)), "key_id": key_id}
 
 
 def test_archived_warning_to_verified_closure_recalculates_real_pilot_route(tmp_path):
-    client = TestClient(create_app(PACK, tmp_path / "ops-hub.sqlite", demo_approvals_enabled=True))
+    client = local_client(tmp_path / "ops-hub.sqlite", True)
     fixture = json.loads(WARNING.read_text(encoding="utf-8"))
     warning_response = client.post("/v1/ops/warnings/import", json=fixture)
     assert warning_response.status_code == 200, warning_response.text
@@ -136,14 +142,14 @@ def test_archived_warning_to_verified_closure_recalculates_real_pilot_route(tmp_
 
 
 def test_ops_writes_require_demo_mode_and_responder_filter_is_enforced(tmp_path):
-    client = TestClient(create_app(PACK, tmp_path / "ops-off.sqlite", demo_approvals_enabled=False))
+    client = local_client(tmp_path / "ops-off.sqlite", False)
     warning = json.loads(WARNING.read_text(encoding="utf-8"))
     assert client.post("/v1/ops/warnings/import", json=warning).status_code == 403
     assert client.get("/v1/ops/missions", params={"responder_id": "not-enrolled"}).status_code == 403
 
 
 def test_cap_xml_endpoint_preserves_source_and_rejects_unsafe_declarations(tmp_path):
-    client = TestClient(create_app(PACK, tmp_path / "cap.sqlite", demo_approvals_enabled=True))
+    client = local_client(tmp_path / "cap.sqlite", True)
     xml = ('<?xml version="1.0"?><alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">'
            '<identifier>sim-cap-1</identifier><sender>urn:example:sim</sender>'
            '<sent>2026-08-01T10:00:00Z</sent><msgType>Alert</msgType>'

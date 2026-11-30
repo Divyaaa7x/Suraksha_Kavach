@@ -9,7 +9,7 @@ import json
 import math
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import graph as G
@@ -35,6 +35,8 @@ OBS_FIELDS = {"event_id", "kind", "asset_id", "observation_type", "observed_at",
 APP_FIELDS = {"event_id", "kind", "asset_id", "approved_status", "approved_at", "rationale",
               "source_class", "pack_version", "origin_key_id"}
 SOURCE_CLASSES = {"FIELD", "SIMULATED"}
+# The latest approval wins, so a future-dated one would outrank every later decision.
+MAX_CLOCK_SKEW = timedelta(minutes=15)
 
 
 class Hub:
@@ -173,6 +175,8 @@ class Hub:
             return "approved_at must be ISO 8601"
         if approved_at.utcoffset() is None:
             return "approved_at must include a timezone"
+        if approved_at > datetime.now(timezone.utc) + MAX_CLOCK_SKEW:
+            return "approved_at is in the future"
         return None
 
     def _valid_common_fields(self, body: dict) -> bool:
