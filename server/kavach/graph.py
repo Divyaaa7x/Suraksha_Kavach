@@ -318,8 +318,10 @@ def _signed_at(approval: dict) -> datetime:
 
 
 def _approval_order(approval: dict) -> tuple:
-    # Same instant: the restrictive decision wins, then the event id, so every device agrees.
-    return _signed_at(approval), approval["approved_status"] != VERIFIED_OPEN, approval["event_id"]
+    # Compared to the whole second, because some signers record no more than that.
+    # Same second: the restrictive decision wins, then the event id, so every device agrees.
+    return (_signed_at(approval).replace(microsecond=0), approval["approved_status"] != VERIFIED_OPEN,
+            approval["event_id"])
 
 
 def resolve_status(observations: list[dict], approvals: list[dict], now: datetime,

@@ -214,9 +214,10 @@ object Engine {
     private fun signedAt(a: Approval): Instant =
         minOf(OffsetDateTime.parse(a.approvedAt).toInstant(), OffsetDateTime.parse(a.receivedAt).toInstant())
 
-    // Same instant: the restrictive decision wins, then the event id, so every device agrees.
+    // Compared to the whole second, because some signers record no more than that.
+    // Same second: the restrictive decision wins, then the event id, so every device agrees.
     private val APPROVAL_ORDER =
-        compareBy<Approval>({ signedAt(it) }, { it.approvedStatus != Status.VERIFIED_OPEN }, { it.eventId })
+        compareBy<Approval>({ signedAt(it).epochSecond }, { it.approvedStatus != Status.VERIFIED_OPEN }, { it.eventId })
 
     /** Port of resolve_status(): approvals outrank reports; conflicts with no approval -> DISPUTED. */
     fun resolveStatus(

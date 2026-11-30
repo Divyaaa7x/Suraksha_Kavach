@@ -167,6 +167,19 @@ class EngineGoldenTest {
     }
 
     @Test
+    fun closureRecordedToTheSecondStillBeatsAnOpenFromThatSecond() {
+        val second = OffsetDateTime.parse("2026-07-01T12:00:00Z")
+        val open = Approval("a", "C3", Status.VERIFIED_OPEN, second.plusNanos(400_000_000).toString(),
+            second.plusNanos(400_000_000).toString(), "demo-supervisor-01")
+        val closed = Approval("b", "C3", Status.VERIFIED_CLOSED, second.toString(),
+            second.plusNanos(900_000_000).toString(), "demo-supervisor-01")
+        for (approvals in listOf(listOf(open, closed), listOf(closed, open))) {
+            val view = Engine.resolveStatus(graph.crossings.keys, emptyList(), approvals, second.plusMinutes(1))
+            assertEquals(Status.VERIFIED_CLOSED, view.getValue("C3").status)
+        }
+    }
+
+    @Test
     fun conflictingReportsWithoutApprovalAreDisputed() {
         val now = OffsetDateTime.now(ZoneOffset.UTC)
         val reports = listOf(
