@@ -10,11 +10,10 @@ demo approval, warning import) no longer trust a named `actor_id`.
 
 - `KAVACH_ACTOR_TOKENS=demo-commander-01=<token>,demo-supervisor-01=<token>` set: the matching
   `X-Kavach-Actor-Token` header is required, on every machine. Tokens: 32+ ASCII characters, distinct
-  from each other and from the hub token. A new `demo-supervisor-01` APPROVAL sent to `/v1/events`,
-  `/v1/approvals` or `/v1/sync/batch` also needs the supervisor token, because the demo signing key is
-  public. A supervisor phone syncing approvals over the LAN is therefore rejected in this mode.
+  from each other and from the hub token. A new APPROVAL sent to `/v1/events`, `/v1/approvals` or
+  `/v1/sync/batch` also needs the supervisor token, because the demo signing key is public.
 - Not set (local demo): those actions work only from the hub machine (loopback peer, loopback `Host`,
-  same origin). `/v1/health` reports `actor_auth` as `tokens` or `local-only`.
+  same origin), including new APPROVAL events on the signed-event routes. `/v1/health` reports `actor_auth` as `tokens` or `local-only`.
 
 The dashboard asks for a token when the hub demands one and keeps it in `sessionStorage`.
 
@@ -48,7 +47,7 @@ The dashboard asks for a token when the hub demands one and keeps it in `session
 
 | ID | Severity | Risk and reproduction |
 |---|---|---|
-| R1 | High | Demo signing keys derive from public strings in `pack.py` and are in the pack trust list. Without actor tokens, any LAN client can sign a supervisor APPROVAL with that key and POST it to `/v1/events`. With demo mode off the pack still trusts these keys. |
+| R1 | High | Demo signing keys derive from public strings in `pack.py` and are in the pack trust list. New approvals are no longer accepted from the network on the key alone (see the follow-up below), but observations and other signed events still are, and anyone on the hub machine or holding the supervisor token can sign. With demo mode off the pack still trusts these keys. |
 | R2 | High | Responder identity is self-declared: POST receipts, field-responder transitions or observations naming `demo-responder-01`. Android sends no per-responder secret. |
 | R3 | High without `KAVACH_HUB_TOKEN` | All reads and signed-event writes are unauthenticated. With it, any holder can read every mission and observation, including positions (`GET /v1/ops/missions?responder_id=<other>`), and that GET records FORWARDED. |
 | R4 | High off a trusted LAN | No TLS: hub and actor tokens travel in clear text. |
@@ -63,3 +62,6 @@ The dashboard asks for a token when the hub demands one and keeps it in `session
 Per-person enrolled identities with private keys generated on the device; a pack trust list without
 demo keys; key expiry, revocation and rotation; authentication for responders and role-scoped reads;
 TLS; rate limiting; an audit log of refused attempts. There is deliberately no self-registration.
+
+## Pre-merge review follow-up (30 November 2026)
+FIXED: without `KAVACH_ACTOR_TOKENS`, `/v1/events`, `/v1/approvals` and `/v1/sync/batch` accepted a new approval signed with the public demo supervisor key from any network client. New approvals now need the hub machine, or the supervisor token when configured. Regression test: `test_remote_client_cannot_submit_a_new_signed_approval_without_tokens`. This replaces any earlier statement in this report that the issue is open. Still open: a same-machine reverse proxy makes requests look local, so proxied hubs must set actor tokens.

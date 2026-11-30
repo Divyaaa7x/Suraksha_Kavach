@@ -300,11 +300,13 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
                                      "KAVACH_ACTOR_TOKENS is configured")
 
     def submit_remote(request: Request, event: Any) -> dict:
-        """Demo signing keys are public, so with actor tokens on, a new approval also needs the supervisor's."""
-        if (actor_tokens and isinstance(event, dict) and event.get("kind") == "APPROVAL"
-                and event.get("key_id") == SUPERVISOR_ID and event.get("event_id") not in hub.inventory()
-                and not has_actor_token(request, (SUPERVISOR_ID,))):
-            return {"status": "rejected", "reason": "supervisor actor token required for a new approval"}
+        """Demo signing keys are public, so a signature alone cannot admit a new approval from the network."""
+        if (isinstance(event, dict) and event.get("kind") == "APPROVAL"
+                and event.get("event_id") not in hub.inventory()
+                and not (has_actor_token(request, (SUPERVISOR_ID,)) if actor_tokens else is_local_request(request))):
+            return {"status": "rejected", "reason": "a new approval needs the supervisor actor token"
+                    if actor_tokens else "new approvals are limited to the hub machine until "
+                    "KAVACH_ACTOR_TOKENS is configured"}
         return hub.submit(event)
 
     def ops_call(fn, *args, **kwargs):

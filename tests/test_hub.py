@@ -41,7 +41,8 @@ def approval(asset="C1", status="VERIFIED_CLOSED", key="demo-supervisor-01"):
 
 @pytest.fixture()
 def client(tmp_path):
-    return TestClient(create_app(PACK, tmp_path / "hub.sqlite3"))
+    return TestClient(create_app(PACK, tmp_path / "hub.sqlite3"),
+                      base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
 
 
 def test_health_is_offline_and_labelled(client):

@@ -30,7 +30,7 @@ android {
         versionCode = 3
         versionName = "0.3.0-prototype"
         val modelRegistryUrl = providers.gradleProperty("modelRegistryUrl").orNull
-            ?: "https://raw.githubusercontent.com/Divyaaa7x/Suraksha_Kavach/feat/predictive-flood-intelligence-adb-validation/ml/registry/manifest.json"
+            ?: "https://raw.githubusercontent.com/Divyaaa7x/Suraksha_Kavach/main/ml/registry/manifest.json"
         buildConfigField("String", "MODEL_REGISTRY_URL", "\"$modelRegistryUrl\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

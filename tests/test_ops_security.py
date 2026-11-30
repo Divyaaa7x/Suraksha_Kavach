@@ -124,6 +124,22 @@ def test_remote_client_cannot_act_as_supervisor_by_naming_the_id(tmp_path):
     assert local.post(f"/v1/ops/observations/{oid}/verify", json=decision).status_code == 200
 
 
+@pytest.mark.parametrize("url", ["/v1/events", "/v1/approvals", "/v1/sync/batch"])
+def test_remote_client_cannot_submit_a_new_signed_approval_without_tokens(tmp_path, url):
+    local = make(tmp_path)
+    remote = TestClient(local.app, base_url="http://192.168.1.10", client=("192.168.1.50", 40000))
+    event = approval(local)
+    send = lambda c: c.post(url, json=[event] if url.endswith("batch") else event).json()
+    first = send(remote)
+    assert (first[0] if isinstance(first, list) else first)["status"] == "rejected"
+    assert local.get("/v1/events", params={"kind": "APPROVAL"}).json() == []
+    accepted = send(local)
+    assert (accepted[0] if isinstance(accepted, list) else accepted)["status"] == "accepted"
+    # A phone syncing back an approval the hub already holds is still a harmless duplicate.
+    again = send(remote)
+    assert (again[0] if isinstance(again, list) else again)["status"] == "duplicate"
+
+
 @pytest.mark.parametrize("headers,base_url", [
     ({"Origin": "https://evil.example"}, "http://127.0.0.1"),  # cross-site page in the hub's browser
     ({}, "http://evil.example"),  # DNS rebinding / reverse proxy
