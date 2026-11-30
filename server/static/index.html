@@ -68,6 +68,11 @@
   .ops-actions { display:flex; gap:8px; flex-wrap:wrap; }
   .ops-actions button { width:auto; }
   .inline-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:0 10px; }
+  #showcaseMetrics { grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr)); gap:10px; }
+  #showcaseMetrics > div { display:grid; align-content:start; gap:4px; min-width:0; padding:12px; border:1px solid var(--line); background:var(--card); }
+  #showcaseMetrics strong { display:block; font-size:22px; line-height:1.1; font-variant-numeric:tabular-nums; }
+  #showcaseMetrics b { display:block; line-height:1.3; overflow-wrap:anywhere; }
+  #showcaseMetrics .muted { display:block; line-height:1.4; }
   .ops-state { font-weight:700; letter-spacing:.02em; }
   button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline:3px solid #087e68; outline-offset:2px; }
   @media (prefers-reduced-motion: reduce) { .map-controls button { transition:none; } }
