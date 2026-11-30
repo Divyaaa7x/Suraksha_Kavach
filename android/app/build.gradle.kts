@@ -21,12 +21,17 @@ android {
         ?: rootProject.file("../release-data").absolutePath
     sourceSets.getByName("main").assets.srcDir(file(routeDataDir))
 
+    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/modelTrust").get().asFile)
+
     defaultConfig {
         applicationId = "org.kavach"
         minSdk = 26          // Android 8.0; the dossier's 2 GB Go-class target still runs this
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.2.0-prototype"
+        versionCode = 3
+        versionName = "0.3.0-prototype"
+        val modelRegistryUrl = providers.gradleProperty("modelRegistryUrl").orNull
+            ?: "https://raw.githubusercontent.com/Divyaaa7x/Suraksha_Kavach/feat/predictive-flood-intelligence-adb-validation/ml/registry/manifest.json"
+        buildConfigField("String", "MODEL_REGISTRY_URL", "\"$modelRegistryUrl\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -127,7 +132,24 @@ android {
     }
 }
 
+// The pinned model signing key is copied from the model registry when it exists.
+val copyModelTrust = tasks.register("copyModelTrust") {
+    val source = rootProject.file("../ml/registry/trust.json")
+    val outputDir = layout.buildDirectory.dir("generated/modelTrust")
+    inputs.files(source)
+    outputs.dir(outputDir)
+    doLast {
+        val target = outputDir.get().asFile
+        target.deleteRecursively()
+        target.mkdirs()
+        if (source.isFile) source.copyTo(target.resolve("model_trust.json"))
+        else logger.warn("ml/registry/trust.json not found: this build cannot verify model downloads")
+    }
+}
+tasks.named("preBuild") { dependsOn(copyModelTrust) }
+
 dependencies {
+    implementation(libs.androidx.work.runtime)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

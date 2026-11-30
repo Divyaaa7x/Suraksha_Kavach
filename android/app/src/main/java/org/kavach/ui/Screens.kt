@@ -355,6 +355,7 @@ internal fun ReportScreen(vm: KavachViewModel, onRequestLocation: () -> Unit) {
             value = note, onValueChange = { note = it.take(200) },
             label = { Text("Note (optional)") }, modifier = Modifier.fillMaxWidth(),
         )
+        CategorySuggestion(note)
         val f = vm.fix
         Text(
             if (f == null) "Location not added"
