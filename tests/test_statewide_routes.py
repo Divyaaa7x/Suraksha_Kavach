@@ -1,16 +1,21 @@
 import hashlib
 import json
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
 
+from kavach import statewide_routes as statewide
 from kavach.statewide_routes import MAX_RESULT_POINTS, StatewideRoutes, sample_route_points
 from kavach.api import create_app
 from kavach.pack import build_pack
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import route_backbone
+from route_backbone import build_backbone
 
 
 def route_db(path):
@@ -243,3 +248,77 @@ def test_signed_pack_hash_enables_search_and_web_route_endpoints(tmp_path):
     }).json()
     assert coordinate_route["result"] == "ROUTE_CANDIDATE"
     assert coordinate_route["routes"][0]["geometry"][0] == pytest.approx([17.0, 78.002])
+
+
+def _graph_db(path, nodes, edges):
+    """Route database with the standard test schema and only the given graph."""
+    route_db(path)
+    with sqlite3.connect(path) as db:
+        for table in ("route_nodes", "route_edges", "route_node_cells", "route_edge_cells", "route_crossings"):
+            db.execute(f"DELETE FROM {table}")
+        db.executemany("INSERT INTO route_nodes VALUES(?,?,?)", nodes)
+        db.executemany("INSERT INTO route_edges VALUES(?,?,?,?,?,?,?,?,?)", edges)
+        db.executemany("INSERT INTO route_node_cells VALUES(?,?,?)",
+                       [(int(lon // 0.01), int(lat // 0.01), node_id) for node_id, lat, lon in nodes])
+    return path
+
+
+def test_coordinate_route_skips_an_isolated_fragment_but_never_a_crossing(tmp_path, monkeypatch):
+    monkeypatch.setattr(statewide, "FRAGMENT_NODES", 4)
+    chain = [(n, 17.001, 78.0 + (n - 1) * 0.002) for n in range(1, 7)]
+    island = [(20, 17.0, 78.0), (21, 17.0, 78.001)]
+    edges = [(n, 0, n, n + 1, 200, 40, 0, 7, None) for n in range(1, 6)] + [(20, 0, 20, 21, 100, 15, 0, 7, None)]
+    routes = StatewideRoutes(_graph_db(tmp_path / "fragment.sqlite", chain + island, edges))
+    result = routes.compute_coordinates(17.0, 78.0005, 17.001, 78.0099)
+    assert result["result"] == "ROUTE_CANDIDATE"
+    assert "R20.0" not in result["routes"][0]["edges"]
+    assert result["routes"][0]["origin_snap_distance_m"] > 100
+    assert "isolated map fragment" in result["caveat"]
+
+    # The same short road joined to the network only by an unverified bridge must not be skipped.
+    bridged = edges + [(30, 0, 21, 1, 150, 15, 0, 7, 30)]
+    routes = StatewideRoutes(_graph_db(tmp_path / "bridge.sqlite", chain + island, bridged))
+    strict = routes.compute_coordinates(17.0, 78.0005, 17.001, 78.0099)
+    assert strict["result"] == "NO_VERIFIED_ROUTE"
+
+
+def _long_road(tmp_path, crossing_at=None):
+    """A 60-segment tertiary road with a tertiary side road every tenth node."""
+    nodes = [(n, 17.0, 78.0 + n * 0.001) for n in range(61)]
+    nodes += [(1000 + n, 17.001, 78.0 + n * 0.001) for n in range(0, 61, 10)]
+    edges = [(1, n, n, n + 1, 110, 40, 0, 7, 99 if n == crossing_at else None) for n in range(60)]
+    edges += [(2000 + n, 0, n, 1000 + n, 110, 40, 0, 7, None) for n in range(0, 61, 10)]
+    return _graph_db(tmp_path / "long.sqlite", nodes, edges)
+
+
+def test_major_road_overlay_finishes_a_long_route_inside_the_same_cap(tmp_path):
+    assert statewide.BACKBONE_MIN_SPEED_KMH == route_backbone.BACKBONE_MIN_SPEED_KMH
+    path = _long_road(tmp_path)
+    query = (17.0, 78.0021, 17.0, 78.0579)
+    exact = StatewideRoutes(path).compute_coordinates(*query)
+    capped = StatewideRoutes(path).compute_coordinates(*query, max_expanded_nodes=40)
+    assert capped["result"] == "SEARCH_LIMIT_REACHED"
+    with sqlite3.connect(path) as db:
+        assert build_backbone(db)["backbone_arcs"] > 0
+    overlay = StatewideRoutes(path).compute_coordinates(*query, max_expanded_nodes=40)
+    assert overlay["result"] == "ROUTE_CANDIDATE"
+    assert overlay["search_strategy"] == "major_road_overlay"
+    assert overlay["expanded_nodes"] <= 40
+    assert overlay["routes"][0]["edges"] == exact["routes"][0]["edges"]
+    assert overlay["routes"][0]["path"] == exact["routes"][0]["path"]
+    assert overlay["distance_m"] == pytest.approx(exact["distance_m"], abs=0.1)
+    assert overlay["travel_time_s"] == pytest.approx(exact["travel_time_s"], abs=0.1)
+
+
+def test_major_road_overlay_applies_the_crossing_policy(tmp_path):
+    path = _long_road(tmp_path, crossing_at=30)
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO route_crossings VALUES(99,'bridge')")
+        build_backbone(db)
+    routes = StatewideRoutes(path)
+    query = (17.0, 78.0021, 17.0, 78.0579)
+    strict = routes.compute_coordinates(*query, max_expanded_nodes=40)
+    assert strict["result"] != "ROUTE_CANDIDATE"
+    warning = routes.compute_coordinates(*query, policy="unverified_warning", max_expanded_nodes=40)
+    assert warning["result"] == "ROUTE_CANDIDATE"
+    assert warning["routes"][0]["uncertain_crossings"] == ["OSM-W99"]
