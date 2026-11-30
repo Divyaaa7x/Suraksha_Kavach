@@ -17,7 +17,7 @@ Updated 30 November 2026. Research prototype. Status words: PASS, FAIL, BLOCKED,
 | F17 | Historical replay | existing, PARTIAL | archived warning fixture; weather snapshot replay |
 | F18 | Offline inference | PASS | verified on one phone |
 | Automatic signed model download | PASS | acceptance cases below are partly run |
-| Telangana/AP routing database | see routing report | built separately; not in this APK |
+| Telangana/AP routing database | PARTIAL (desktop only) | warning policy routes every tested city pair; strict mostly hits the search limit; not signed, not in the APK, Android planner not updated |
 | South India map | NOT RUN | |
 | Multi-organisation SaaS and tenant isolation | PLANNED | single hub |
 | BERT-Tiny, fastText | NOT RUN | fastText would not build; BERT not justified without data |

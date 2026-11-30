@@ -6,12 +6,12 @@
     "applicationId": "org.kavach.atlas",
     "versionName": "0.3.0-prototype",
     "versionCode": 3,
-    "apk_sha256": "fc6e12b7b7996e5e48b0da1efe8fd79ac021181b25bfab0a8a19df5f987a6ee0",
-    "apk_bytes": 97878293,
+    "apk_sha256": null,
+    "apk_bytes": null,
     "signing": "Android debug",
     "published": false,
-    "device_tested_apk_sha256": "574f916d0cbe942f85a1b60a656a3c4f1319a46a81d18ad2b07ba8408979d210",
-    "device_tested_note": "earlier builds; this APK (model registry on main) has not been run on a device"
+    "device_tested_apk_sha256": "d02ce42a0e183546d8a02e4897723aab226f44e44007b8ac623feb4f5e5500cf",
+    "device_tested_note": "built from af8e626 with the model registry pointed at the feature branch; no release APK built for the default registry"
   },
   "models": [
     {
@@ -23,11 +23,11 @@
     }
   ],
   "tests": {
-    "python_server": 172,
+    "python_server": 175,
     "python_weather_ml": 20,
     "dashboard_browser": 7,
-    "android_demo": 73,
-    "android_production": 74,
+    "android_demo": 74,
+    "android_production": 75,
     "android_production_skipped": 4,
     "failures": 0
   },
