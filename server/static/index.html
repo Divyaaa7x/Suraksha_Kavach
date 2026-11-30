@@ -323,6 +323,10 @@
       <div id="missionCreateStatus" class="muted" role="status" aria-live="polite"></div>
     </div>
   </div>
+  <h2 style="margin-top:14px">Citizen assistance requests</h2>
+  <p class="muted">Authenticated prototype queue. Citizen details are shown only in the protected operations view; assignment uses synthetic demo roles.</p>
+  <button id="refreshCitizenRequests" type="button">Refresh citizen queue</button>
+  <div id="citizenRequests" class="ops-list" aria-live="polite">Loading citizen requests…</div>
   <h2 style="margin-top:14px">Mission and inspection queue</h2>
   <div id="opsMissions" class="ops-list" aria-live="polite">Loading missions…</div>
   <h2 style="margin-top:14px">Supervisor · submitted inspections</h2>
@@ -876,11 +880,69 @@ async function refreshOperations() {
     if (crossings.some(c => c.crossing_id === currentCrossing)) $('missionCrossing').value = currentCrossing;
     $('opsWarningStatus').textContent = `${warnings.length} warning record(s) · ${squads.length} squad(s) · ${missions.length} mission(s). Archived warnings are historical, not live.`;
     renderMissions(missions);
+    await refreshCitizenRequests();
     await refreshOperationsObservations();
   } catch (err) {
     $('opsWarningStatus').textContent = `Operational workflow unavailable: ${err.message}`;
     $('opsMissions').textContent = 'Could not load operational records. Check the local hub connection and refresh.';
   }
+}
+
+async function refreshCitizenRequests() {
+  const list = $('citizenRequests');
+  if (!list) return;
+  list.textContent = 'Loading citizen requests…';
+  try {
+    const requests = await j('/v1/ops/citizen-requests');
+    if (!Array.isArray(requests)) throw new Error('hub returned an invalid citizen request list');
+    if (!requests.length) { list.textContent = 'No citizen requests have been received.'; return; }
+    list.replaceChildren(...requests.map(request => {
+      const card = document.createElement('article'); card.className = 'ops-item';
+      const title = document.createElement('h3');
+      title.textContent = `${request.category || 'Assistance'} · ${request.state || 'UNKNOWN'}`;
+      const summary = document.createElement('p');
+      summary.textContent = `${request.people_count || 1} person(s) · ${request.request_id} · created ${request.created_at || 'time unavailable'}`;
+      const description = document.createElement('p'); description.className = 'muted';
+      description.textContent = request.description || 'No additional details provided.';
+      const location = document.createElement('p'); location.className = 'muted';
+      const point = request.location || {};
+      location.textContent = Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lon))
+        ? `Incident location ${Number(point.lat).toFixed(5)}, ${Number(point.lon).toFixed(5)} · ${point.source || 'source unavailable'}`
+        : 'Incident location unavailable';
+      card.append(title, summary, description, location);
+      if (request.state === 'ASSIGNED') {
+        const assignment = document.createElement('p'); assignment.className = 'muted';
+        assignment.textContent = `Assigned to ${request.assigned_squad_id || 'squad unavailable'} · priority ${request.priority ?? 'normal'}`;
+        card.append(assignment);
+      } else if (request.state === 'RECEIVED') {
+        const fields = document.createElement('div'); fields.className = 'inline-fields';
+        const squad = document.createElement('select'); squad.setAttribute('aria-label', 'Assign citizen request to squad');
+        for (const option of $('missionSquad').options) if (option.value) squad.add(new Option(option.textContent, option.value));
+        const priority = document.createElement('select'); priority.setAttribute('aria-label', 'Citizen request priority');
+        [['5','High'],['3','Normal'],['1','Low']].forEach(([value,label]) => priority.add(new Option(label,value)));
+        const assign = document.createElement('button'); assign.type = 'button'; assign.textContent = 'Assign responder squad';
+        assign.addEventListener('click', async () => {
+          if (!squad.value) { $('opsActionStatus').textContent = 'Choose an active squad before assignment.'; return; }
+          const keyName = `sk-citizen-assign:${request.request_id}`;
+          let idempotencyKey;
+          try { idempotencyKey = sessionStorage.getItem(keyName) || crypto.randomUUID(); sessionStorage.setItem(keyName, idempotencyKey); }
+          catch { idempotencyKey = crypto.randomUUID(); }
+          assign.disabled = true; $('opsActionStatus').textContent = 'Assigning citizen request…';
+          try {
+            await j(`/v1/ops/citizen-requests/${encodeURIComponent(request.request_id)}/assign`, {
+              method:'POST', headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({squad_id:squad.value,priority:Number(priority.value),idempotency_key:idempotencyKey})
+            });
+            try { sessionStorage.removeItem(keyName); } catch {}
+            $('opsActionStatus').textContent = 'Assignment saved. This is a prototype acknowledgement, not proof a responder saw it.';
+            await refreshCitizenRequests();
+          } catch (err) { assign.disabled = false; $('opsActionStatus').textContent = `Assignment failed: ${err.message}`; }
+        });
+        fields.append(squad, priority, assign); card.append(fields);
+      }
+      return card;
+    }));
+  } catch (err) { list.textContent = `Citizen request queue unavailable: ${err.message}`; }
 }
 
 async function refreshOperationsObservations() {
@@ -1140,6 +1202,7 @@ $('importWarning').addEventListener('click', importWarning);
 $('importCap').addEventListener('click', importCap);
 $('loadDemoWarning').addEventListener('click', loadDemoWarning);
 $('refreshOps').addEventListener('click', refreshOperations);
+$('refreshCitizenRequests').addEventListener('click', refreshCitizenRequests);
 $('createMission').addEventListener('click', createMission);
 window.setInterval(() => { if (document.visibilityState === 'visible' && G) refreshOperations(); }, 15000);
 
