@@ -21,3 +21,6 @@ Samsung SM-M325F, Android 13. APK `574f916d0cbe942f85a1b60a656a3c4f1319a46a81d18
 | 18 | Model provenance in the audit trail | NOT RUN | not implemented in the audit log |
 
 Transfer duration, cold load and inference latency were not measured.
+
+## Download from GitHub (default registry URL)
+PASS. APK `911a0da615f98b191c06abd1bbcbb44791fddb67b7b9eac3efb0b371140c118b` installed; the model file and its state record were removed from the test app to simulate a first launch; on launch the app fetched the manifest and model from this branch on GitHub and reached READY with SHA-256 `6af06a0b...` and no crash. The other cases above were run against the local registry.
