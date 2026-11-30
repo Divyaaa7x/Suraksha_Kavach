@@ -147,6 +147,26 @@ class EngineGoldenTest {
     }
 
     @Test
+    fun lateOrFutureDatedApprovalDoesNotReopenClosure() {
+        val now = OffsetDateTime.now(ZoneOffset.UTC)
+        fun approval(id: String, status: String, approved: OffsetDateTime, received: OffsetDateTime) =
+            Approval(id, "C3", status, approved.toString(), received.toString(), "demo-supervisor-01")
+        fun status(vararg a: Approval) =
+            Engine.resolveStatus(graph.crossings.keys, emptyList(), a.toList(), now).getValue("C3").status
+        val closed = approval("a", Status.VERIFIED_CLOSED, now.minusHours(1), now.minusHours(1))
+        // signed ten days ago, delivered now; written with another UTC offset
+        val oldOpen = approval("b", Status.VERIFIED_OPEN,
+            now.minusDays(10).withOffsetSameInstant(ZoneOffset.ofHoursMinutes(5, 30)), now)
+        assertEquals(Status.VERIFIED_CLOSED, status(closed, oldOpen))
+        assertEquals(Status.VERIFIED_CLOSED, status(oldOpen, closed))
+        val fastClock = approval("c", Status.VERIFIED_OPEN, now.plusDays(365), now.minusHours(2))
+        assertEquals(Status.VERIFIED_CLOSED, status(fastClock, closed))
+        val tie = approval("d", Status.VERIFIED_OPEN, now.minusHours(1), now.minusHours(1))
+        assertEquals(Status.VERIFIED_CLOSED, status(closed, tie))
+        assertEquals(Status.VERIFIED_CLOSED, status(tie, closed))
+    }
+
+    @Test
     fun conflictingReportsWithoutApprovalAreDisputed() {
         val now = OffsetDateTime.now(ZoneOffset.UTC)
         val reports = listOf(

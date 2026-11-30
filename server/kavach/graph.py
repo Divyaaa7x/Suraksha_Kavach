@@ -312,6 +312,16 @@ def graph_from_dict(d: dict) -> RoadGraph:
                      source_class=d.get("source_class", "SIMULATED"))
 
 
+def _signed_at(approval: dict) -> datetime:
+    # Order by when it was decided, not when sync delivered it; capped at receipt so a fast clock cannot pin a status.
+    return min(datetime.fromisoformat(approval["approved_at"]), datetime.fromisoformat(approval["received_at"]))
+
+
+def _approval_order(approval: dict) -> tuple:
+    # Same instant: the restrictive decision wins, then the event id, so every device agrees.
+    return _signed_at(approval), approval["approved_status"] != VERIFIED_OPEN, approval["event_id"]
+
+
 def resolve_status(observations: list[dict], approvals: list[dict], now: datetime,
                    freshness_days: int = 30) -> dict:
     """Derive current crossing status from immutable events (dossier sections 12 and 36).
@@ -324,7 +334,7 @@ def resolve_status(observations: list[dict], approvals: list[dict], now: datetim
     by_asset: dict[str, dict] = {}
     for a in approvals:
         cur = by_asset.get(a["asset_id"])
-        if cur is None or a["received_at"] > cur["received_at"]:
+        if cur is None or _approval_order(a) > _approval_order(cur):
             by_asset[a["asset_id"]] = a
     obs_by_asset: dict[str, list[dict]] = {}
     for o in observations:
@@ -344,7 +354,7 @@ def resolve_status(observations: list[dict], approvals: list[dict], now: datetim
             approved_closed = state == VERIFIED_CLOSED
             contradicts = any((o["observation_type"] == "OPEN") == approved_closed for o in reports)
             if state == VERIFIED_OPEN:
-                when = datetime.fromisoformat(ap["approved_at"])
+                when = _signed_at(ap)
                 if now - when > timedelta(days=freshness_days):
                     state = STALE
             out[asset] = {"status": state, "conflict_with_reports": contradicts,

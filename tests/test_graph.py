@@ -114,6 +114,36 @@ def test_conflicting_reports_without_approval_are_disputed():
     assert G.resolve_status(obs, [], datetime.now(timezone.utc))["C2"]["status"] == G.DISPUTED
 
 
+def _approval(event_id, status, approved_at, received_at):
+    return {"asset_id": "C3", "approved_status": status, "approved_at": approved_at.isoformat(),
+            "received_at": received_at.isoformat(), "event_id": event_id, "origin_key_id": "demo-supervisor-01"}
+
+
+def test_late_arriving_older_approval_does_not_reopen_closure():
+    now = datetime.now(timezone.utc)
+    closed = _approval("A", "VERIFIED_CLOSED", now - timedelta(hours=1), now - timedelta(hours=1))
+    # signed ten days ago, delivered now by offline sync; written with another UTC offset
+    old_open = _approval("B", "VERIFIED_OPEN",
+                         (now - timedelta(days=10)).astimezone(timezone(timedelta(hours=5, minutes=30))), now)
+    for apps in ([closed, old_open], [old_open, closed]):
+        assert G.resolve_status([], apps, now)["C3"]["status"] == G.VERIFIED_CLOSED
+
+
+def test_future_dated_approval_cannot_outrank_a_later_closure():
+    now = datetime.now(timezone.utc)
+    fast_clock = _approval("A", "VERIFIED_OPEN", now + timedelta(days=365), now - timedelta(hours=2))
+    closed = _approval("B", "VERIFIED_CLOSED", now - timedelta(hours=1), now - timedelta(hours=1))
+    assert G.resolve_status([], [fast_clock, closed], now)["C3"]["status"] == G.VERIFIED_CLOSED
+
+
+def test_simultaneous_approvals_resolve_to_the_restrictive_one():
+    now = datetime.now(timezone.utc)
+    closed = _approval("A", "VERIFIED_CLOSED", now, now)
+    opened = _approval("B", "VERIFIED_OPEN", now, now)
+    for apps in ([closed, opened], [opened, closed]):
+        assert G.resolve_status([], apps, now)["C3"]["status"] == G.VERIFIED_CLOSED
+
+
 def test_stale_verified_open_is_demoted():
     old = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
     apps = [{"asset_id": "C3", "approved_status": "VERIFIED_OPEN", "approved_at": old,

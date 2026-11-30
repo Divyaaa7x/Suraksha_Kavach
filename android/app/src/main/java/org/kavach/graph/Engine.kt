@@ -1,6 +1,7 @@
 package org.kavach.graph
 
 import java.time.Duration
+import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.PriorityQueue
 
@@ -209,6 +210,14 @@ object Engine {
         }.sortedWith(compareBy<InspectionRow> { -it.cutOff }.thenBy { it.crossingId })
     }
 
+    // Order by when it was decided, not when sync delivered it; capped at receipt so a fast clock cannot pin a status.
+    private fun signedAt(a: Approval): Instant =
+        minOf(OffsetDateTime.parse(a.approvedAt).toInstant(), OffsetDateTime.parse(a.receivedAt).toInstant())
+
+    // Same instant: the restrictive decision wins, then the event id, so every device agrees.
+    private val APPROVAL_ORDER =
+        compareBy<Approval>({ signedAt(it) }, { it.approvedStatus != Status.VERIFIED_OPEN }, { it.eventId })
+
     /** Port of resolve_status(): approvals outrank reports; conflicts with no approval -> DISPUTED. */
     fun resolveStatus(
         crossings: Collection<String>,
@@ -220,7 +229,7 @@ object Engine {
         val latestApproval = HashMap<String, Approval>()
         for (a in approvals) {
             val cur = latestApproval[a.assetId]
-            if (cur == null || a.receivedAt > cur.receivedAt) latestApproval[a.assetId] = a
+            if (cur == null || APPROVAL_ORDER.compare(a, cur) > 0) latestApproval[a.assetId] = a
         }
         val out = LinkedHashMap<String, StatusView>()
         for (asset in crossings.sorted()) {
@@ -234,8 +243,7 @@ object Engine {
                     val approvedClosed = state == Status.VERIFIED_CLOSED
                     val contradicts = rs.any { (it.observationType == "OPEN") == approvedClosed }
                     if (state == Status.VERIFIED_OPEN) {
-                        val approvedWhen = OffsetDateTime.parse(ap.approvedAt)
-                        if (Duration.between(approvedWhen, now) > Duration.ofDays(freshnessDays)) state = Status.STALE
+                        if (Duration.between(signedAt(ap), now.toInstant()) > Duration.ofDays(freshnessDays)) state = Status.STALE
                     }
                     out[asset] = StatusView(state, contradicts, ap.eventId)
                 }
