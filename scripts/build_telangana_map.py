@@ -1,7 +1,7 @@
 """Build regional display-map and experimental routable OSM SQLite databases.
 
 Requires pyosmium and Shapely. The South India PBF is a build input and is not
-copied into the repository. The display database is packaged; the route database is not yet consumed.
+copied into the repository. The hub and the Android app read both databases.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from route_backbone import build_backbone
 from osm_routing import ROAD_SPEED_KMH, allowed_vehicles, haversine_m, oneway_direction, vehicle_mask
 
 ROAD_ZOOM = {
@@ -31,6 +32,7 @@ ROAD_ZOOM = {
 }
 WATER = {"river", "stream", "canal", "drain", "ditch"}
 PLACES = {"city", "town", "village", "hamlet", "suburb", "neighbourhood", "locality"}
+FACILITIES = {"hospital", "clinic", "doctors"}
 GRID = 0.1
 DEFAULT_REGION_CODES = ("IN-TG",)
 LONG_EDGE_INDEX_MIN_M = 750.0
@@ -96,6 +98,25 @@ def nearest_route_node(lat: float, lon: float, candidates: list[tuple[int, float
     return (closest[0], distance) if distance <= max_m else None
 
 
+def write_referenced_extract(pbf: Path, target: Path) -> None:
+    """Copy only the features the build reads, plus the nodes they reference.
+
+    Indexing every node of a regional extract (buildings included) needs gigabytes of
+    RAM and thrashes an 8 GB laptop; this keeps the location index to referenced nodes.
+    """
+    import osmium
+
+    source = osmium.FileProcessor(str(pbf), osmium.osm.NODE | osmium.osm.WAY).with_filter(
+        osmium.filter.KeyFilter("highway", "waterway", "boundary", "place", "amenity"))
+    with osmium.BackReferenceWriter(str(target), ref_src=str(pbf), overwrite=True) as writer:
+        for item in source:
+            if item.is_way():
+                if any(key in item.tags for key in ("highway", "waterway", "boundary")):
+                    writer.add_way(item)
+            elif item.tags.get("place") in PLACES or item.tags.get("amenity") in FACILITIES:
+                writer.add_node(item)
+
+
 def create_route_schema(db: sqlite3.Connection) -> None:
     db.executescript("""
       PRAGMA journal_mode=OFF;
@@ -126,6 +147,7 @@ def finalize_route_schema(db: sqlite3.Connection, vacuum: bool = True) -> None:
       CREATE INDEX IF NOT EXISTS route_places_name ON route_places(name COLLATE NOCASE);
     """)
     index_long_route_edges(db)
+    build_backbone(db)
     if vacuum:
         db.commit()
         db.execute("VACUUM")
@@ -243,10 +265,18 @@ def main() -> None:
     parser.add_argument("--routes-output", type=Path)
     parser.add_argument("--finalize-only", action="store_true",
                         help="snap places and finalize existing map/route databases without parsing the PBF")
+    parser.add_argument("--backbone-only", type=Path, metavar="ROUTES_DB",
+                        help="(re)build the major-road overlay inside an existing route database")
     parser.add_argument("--regions", type=parse_region_codes, default=DEFAULT_REGION_CODES,
                         metavar="CODE[,CODE...]",
                         help="India admin-1 codes to include (default: IN-TG; e.g. IN-TG,IN-AP)")
     args = parser.parse_args()
+    if args.backbone_only:
+        if not args.backbone_only.is_file():
+            parser.error("--backbone-only requires an existing route database")
+        with sqlite3.connect(args.backbone_only) as route_db:
+            print(json.dumps(build_backbone(route_db), indent=2))
+        return
     default_map, default_routes = default_output_paths(args.regions)
     args.output = args.output or default_map
     args.routes_output = args.routes_output or default_routes
@@ -424,7 +454,7 @@ def main() -> None:
             tags = node.tags
             place = tags.get("place")
             amenity = tags.get("amenity")
-            if place not in PLACES and amenity not in {"hospital", "clinic", "doctors"}:
+            if place not in PLACES and amenity not in FACILITIES:
                 return
             if place in {"city", "town"}: zoom = 7
             elif place == "village": zoom = 9
@@ -440,8 +470,12 @@ def main() -> None:
                     (node.id, place or amenity, tags.get("name", ""), lat, lon),
                 )
 
+    extract = args.routes_output.with_suffix(".extract.osm.pbf")
+    write_referenced_extract(args.pbf, extract)
+    print(f"referenced_extract_bytes={extract.stat().st_size:,}", flush=True)
     handler = Handler()
-    handler.apply_file(str(args.pbf), locations=True, idx="sparse_mem_array")
+    handler.apply_file(str(extract), locations=True, idx="sparse_mem_array")
+    extract.unlink()
     db.commit()
     route_db.commit()
     db.execute("CREATE INDEX places_lon ON places(lon)")
