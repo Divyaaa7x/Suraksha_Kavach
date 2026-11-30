@@ -72,16 +72,117 @@
   button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline:3px solid #087e68; outline-offset:2px; }
   @media (prefers-reduced-motion: reduce) { .map-controls button { transition:none; } }
 </style>
+<style>
+  :root {
+    color-scheme: light;
+    --bg:#f7f7f8; --fg:#0d0d0d; --muted:#4d4d4d; --card:#fff; --line:#e3e3e3;
+    --accent:#6c35f5; --accent-dark:#581ccb; --lift:#ede7fe; --focus:rgba(108,53,245,.38);
+    --ok:#0b7d55; --warn:#9a5900; --bad:#b3261e; --unk:#6b4fbb; --dis:#8a2be2; --pred:#0b6e99; --stale:#5b6470;
+    --radius:2px; --content:1440px; --ease:cubic-bezier(.16,1,.3,1);
+  }
+  @media (prefers-color-scheme:dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme:dark; --bg:#121214; --fg:#f5f5f7; --muted:#aaa8b1; --card:#1b1a1f; --line:#39373f;
+      --lift:#2b233a; --focus:rgba(159,124,255,.48); --ok:#52c995; --warn:#f1b65d; --bad:#ff8178;
+      --unk:#bd9dff; --dis:#d59cff; --pred:#63c7ea; --stale:#aaa8b1;
+    }
+    :root:not([data-theme="light"]) .banner { background:var(--card); color:var(--muted); border-color:var(--line); border-left-color:var(--accent); }
+  }
+  * { box-sizing:border-box; }
+  html { scroll-behavior:smooth; scroll-padding-top:24px; }
+  body { background:var(--bg); color:var(--fg); font:400 15px/1.5 PPNeueMontreal,"PPNeueMontreal Fallback",sans-serif; }
+  header { position:relative; z-index:2; display:flex; align-items:center; justify-content:space-between; gap:24px; padding:14px max(32px,calc((100vw - var(--content))/2)); background:var(--card); border-bottom:1px solid var(--line); }
+  .brand { display:flex; align-items:center; gap:12px; min-width:0; }
+  .brand-mark { display:grid; place-items:center; flex:none; width:34px; height:34px; background:var(--accent); color:#fff; font-size:12px; font-weight:700; letter-spacing:-.04em; }
+  h1 { font-size:16px; line-height:1.2; font-weight:600; letter-spacing:-.02em; }
+  #hstat { display:block; margin-top:4px; font:400 12px/1.4 PPNeueMontreal,"PPNeueMontreal Fallback",sans-serif; }
+  .top-nav { display:flex; align-items:center; gap:4px; }
+  .top-nav a { padding:8px 10px; color:var(--muted); font-size:13px; text-decoration:none; transition:color .15s var(--ease),background .15s var(--ease); }
+  .top-nav a:hover,.top-nav a:focus-visible { color:var(--accent-dark); background:var(--lift); }
+  .page-intro { max-width:var(--content); margin:0 auto; padding:28px 32px 12px; }
+  .eyebrow { margin:0 0 6px; color:var(--accent-dark); font-size:11px; font-weight:600; letter-spacing:.09em; text-transform:uppercase; }
+  .page-intro h2 { margin:0; font-size:clamp(27px,3vw,38px); font-weight:500; line-height:1.1; letter-spacing:-.035em; }
+  .page-intro p:last-child { max-width:680px; margin:9px 0 0; color:var(--muted); font-size:14px; }
+  .banner { max-width:calc(var(--content) - 64px); margin:0 auto 12px; padding:9px 12px; border:1px solid var(--line); border-left:2px solid var(--accent); background:var(--card); color:var(--muted); font-size:12px; }
+  details.card { max-width:calc(var(--content) - 64px); margin:0 auto 12px !important; }
+  details > summary { cursor:pointer; font-size:13px; font-weight:500; }
+  main { max-width:var(--content); margin:0 auto; padding:12px 32px 24px; grid-template-columns:minmax(0,1.65fr) minmax(320px,.85fr); align-items:start; gap:16px; }
+  main > section { min-width:0; }
+  .card,.india-overview { border:1px solid var(--line); border-radius:var(--radius); background:var(--card); box-shadow:0 0 0 1px rgba(13,13,13,.012) inset; }
+  .card { padding:18px; }
+  .india-overview { max-width:calc(var(--content) - 64px); margin:0 auto 4px; }
+  .india-overview > summary { padding:13px 16px; }
+  .overview-content { margin:0 8px 8px; }
+  h2 { margin:0 0 12px; font-size:17px; font-weight:550; letter-spacing:-.018em; }
+  h3 { letter-spacing:-.01em; }
+  canvas#india { border-radius:var(--radius); }
+  canvas#map { height:clamp(380px,65vh,700px); border:1px solid var(--line); border-radius:var(--radius); background:#f1f0ee; }
+  .map-controls { top:12px; right:12px; gap:4px; }
+  .map-controls button { min-height:40px; border-radius:var(--radius); box-shadow:0 0 0 1px rgba(13,13,13,.12) inset; transition:transform .15s var(--ease),background-color .15s var(--ease); }
+  .map-place-card { border-radius:var(--radius); box-shadow:0 0 0 1px rgba(13,13,13,.14) inset; }
+  .map-search-results,.ops-item { border-radius:var(--radius); }
+  .map-scope { margin-top:8px; }
+  .attrib { border-radius:var(--radius); }
+  label { margin-top:12px; color:var(--muted); font-size:12px; font-weight:500; }
+  select,input,textarea,button { min-height:38px; border:1px solid var(--line); border-radius:var(--radius); background:var(--card); color:var(--fg); font:inherit; }
+  select,input,textarea { padding:9px 10px; }
+  input::placeholder,textarea::placeholder { color:var(--muted); opacity:.72; }
+  button { padding:8px 12px; background:var(--fg); color:var(--card); font-size:13px; font-weight:550; transition:background-color .15s var(--ease),color .15s var(--ease),border-color .15s var(--ease),transform .15s var(--ease); }
+  button:hover { background:var(--accent-dark); color:#fff; }
+  button:active { transform:translateY(1px); }
+  button:disabled { cursor:not-allowed; opacity:.55; }
+  .map-controls button,.map-place-card button,.map-search-results button,.review-actions button,.ops-actions button { width:auto; }
+  .map-controls button { background:var(--card); color:var(--fg); }
+  .map-controls button:hover,.map-place-card button:hover { background:var(--lift); color:var(--accent-dark); }
+  .review-actions button,.ops-actions button { min-height:34px; }
+  .ops-grid { gap:18px; }
+  .ops-item { padding:12px; }
+  .ops-list { gap:8px; }
+  .badge { border-radius:var(--radius); }
+  pre { border:1px solid var(--line); border-radius:var(--radius); padding:12px; }
+  table { font-size:12px; }
+  td,th { padding:9px 8px; }
+  th { color:var(--muted); font-weight:500; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .muted { color:var(--muted); }
+  body > section.card { max-width:calc(var(--content) - 64px); margin:0 auto 16px !important; }
+  body > section.card:last-of-type { margin-bottom:32px !important; }
+  @media (max-width:800px) {
+    header { padding:12px 18px; align-items:flex-start; flex-wrap:wrap; gap:10px; }
+    .top-nav { width:100%; overflow-x:auto; }
+    .top-nav a { flex:none; padding:7px 9px; }
+    .page-intro { padding:23px 18px 10px; }
+    .banner,details.card,.india-overview,body > section.card { max-width:none; margin-left:12px !important; margin-right:12px !important; }
+    main { padding:10px 12px 18px; grid-template-columns:minmax(0,1fr); }
+    main > section { min-width:0; }
+    .card { padding:14px; }
+    canvas#map { height:clamp(340px,58vh,620px); }
+  }
+  @media (max-width:420px) {
+    .page-intro h2 { font-size:29px; }
+    .india-overview > summary > .muted { font-size:11px; white-space:nowrap; }
+    .ops-grid { grid-template-columns:minmax(0,1fr); }
+    .inline-fields { grid-template-columns:minmax(0,1fr); }
+    .review-actions { display:grid; grid-template-columns:1fr; }
+    .review-actions button,.ops-actions button { width:100%; }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    html { scroll-behavior:auto; }
+    *,*::before,*::after { transition-duration:.01ms !important; animation-duration:.01ms !important; animation-iteration-count:1 !important; }
+  }
+</style>
 </head>
 <body>
 <header>
-  <h1>SURAKSHA KAVACH · Command Hub <span class="muted" id="hstat">connecting…</span></h1>
+  <div class="brand"><span class="brand-mark" aria-hidden="true">SK</span><div><h1>SURAKSHA KAVACH <span style="font-weight:400;color:var(--muted)">· Command Hub</span></h1><span class="muted" id="hstat" role="status" aria-live="polite">connecting…</span></div></div>
+  <nav class="top-nav" aria-label="Dashboard sections"><a href="#mapSection">Map</a><a href="#routeSection">Routes</a><a href="#opsTitle">Field operations</a></nav>
 </header>
 <script>
   const KAVACH_HUB_TOKEN = sessionStorage.getItem('kavachHubToken') || '';
   window.KAVACH_SET_HUB_TOKEN = (token) => { sessionStorage.setItem('kavachHubToken', token.trim()); location.reload(); };
 </script>
 <div class="banner">Decision support only · OSM data is not a field inspection · crossings remain unknown until verified</div>
+<section class="page-intro" aria-labelledby="pageTitle"><p class="eyebrow">Regional operations · Telangana</p><h2 id="pageTitle">Field intelligence, at a glance.</h2><p>Review mapped crossings, compare route candidates, and coordinate field inspections from one workspace.</p></section>
 <details class="card" style="margin:10px 12px 0">
   <summary>Hub connection security</summary>
   <label for="hubToken">Hub access token</label>
@@ -99,7 +200,7 @@
   </section>
 </details>
 <main>
-  <section class="card">
+  <section class="card" id="mapSection">
     <h2 id="mapHeading">Telangana · offline map</h2>
     <div id="mapwrap">
       <canvas id="map" tabindex="0" role="application" aria-label="Interactive regional road map" aria-describedby="mapHelp mapScaleText"></canvas>
@@ -127,7 +228,7 @@
     <p class="muted" id="gver"></p>
   </section>
 
-  <section>
+  <section id="routeSection">
     <div class="card">
       <h2>Compare routes</h2>
       <label id="routeModeWrap" hidden>Network
