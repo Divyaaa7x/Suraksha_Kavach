@@ -111,7 +111,15 @@ class KavachViewModel(application: Application) : AndroidViewModel(application) 
     var selectedCrossing by mutableStateOf<String?>(null)
     var selectedMapArea by mutableStateOf("IN-TG")
     var scenario by mutableStateOf("")
-    var hubUrl by mutableStateOf("http://192.168.1.1:8000")
+    private val fieldPrefs = application.getSharedPreferences("field", Context.MODE_PRIVATE)
+    private var savedHubUrl by mutableStateOf(fieldPrefs.getString("hub_url", null) ?: "http://192.168.1.1:8000")
+    /** Remembered across restarts. The access token deliberately is not. */
+    var hubUrl: String
+        get() = savedHubUrl
+        set(value) {
+            savedHubUrl = value
+            fieldPrefs.edit().putString("hub_url", value).apply()
+        }
     var hubToken by mutableStateOf("")
     var responderId by mutableStateOf(application.getSharedPreferences("field", Context.MODE_PRIVATE)
         .getString("responder_id", "demo-responder-01") ?: "demo-responder-01")
