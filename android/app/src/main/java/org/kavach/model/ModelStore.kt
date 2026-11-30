@@ -91,14 +91,20 @@ class ModelStore(private val dir: File) {
                 cache = active.sha256 to loaded
                 return loaded
             }
-            val why = "Version ${active.version} failed to load (${attempt.exceptionOrNull()?.message})"
-            file(active.sha256).delete()
-            update {
-                val fallback = it.previous
-                if (fallback != null) it.copy(state = ModelState.ROLLBACK_ACTIVE, active = fallback, previous = null,
-                    badSha = active.sha256, detail = why)
-                else it.copy(state = ModelState.FAILED_RETRYABLE, active = null, detail = why)
-            }
+            dropBroken(active, "Version ${active.version} failed to load (${attempt.exceptionOrNull()?.message})")
+        }
+    }
+
+    /** Rolls back only if [broken] is still the active model: a download may have replaced it meanwhile. */
+    @Synchronized
+    internal fun dropBroken(broken: Installed, why: String) {
+        if (flow.value.active != broken) return
+        file(broken.sha256).delete()
+        update {
+            val fallback = it.previous
+            if (fallback != null) it.copy(state = ModelState.ROLLBACK_ACTIVE, active = fallback, previous = null,
+                badSha = broken.sha256, detail = why)
+            else it.copy(state = ModelState.FAILED_RETRYABLE, active = null, detail = why)
         }
     }
 

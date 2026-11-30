@@ -144,6 +144,15 @@ def test_simultaneous_approvals_resolve_to_the_restrictive_one():
         assert G.resolve_status([], apps, now)["C3"]["status"] == G.VERIFIED_CLOSED
 
 
+def test_closure_recorded_to_the_second_still_beats_an_open_from_that_second():
+    # The hub stamps some decisions to whole seconds, which can make a later closure look earlier.
+    second = datetime(2026, 7, 1, 12, 0, 0, tzinfo=timezone.utc)
+    opened = _approval("A", "VERIFIED_OPEN", second + timedelta(milliseconds=400), second + timedelta(milliseconds=400))
+    closed = _approval("B", "VERIFIED_CLOSED", second, second + timedelta(milliseconds=900))
+    for apps in ([opened, closed], [closed, opened]):
+        assert G.resolve_status([], apps, second + timedelta(minutes=1))["C3"]["status"] == G.VERIFIED_CLOSED
+
+
 def test_stale_verified_open_is_demoted():
     old = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
     apps = [{"asset_id": "C3", "approved_status": "VERIFIED_OPEN", "approved_at": old,

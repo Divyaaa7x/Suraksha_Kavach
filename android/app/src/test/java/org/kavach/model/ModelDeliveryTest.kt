@@ -183,6 +183,27 @@ class ModelDeliveryTest {
         assertEquals(ModelState.FAILED_RETRYABLE, reopened.status.value.state)
     }
 
+    @Test fun olderSignedManifestDoesNotDowngrade() {
+        publish(tinyModel(5f), version = "0.2.0")
+        delivery().run()
+        publish(tinyModel(), version = "0.1.0")
+        assertEquals(ModelState.READY, delivery().run())
+        assertEquals("0.2.0", store.model()!!.version)
+        assertTrue(store.status.value.detail.contains("older"))
+    }
+
+    @Test fun rollbackOfAReplacedModelDoesNothing() {
+        publish(tinyModel())
+        delivery().run()
+        val replaced = store.status.value.active!!
+        publish(tinyModel(5f), version = "0.2.0")
+        delivery().run()
+        store.dropBroken(replaced, "late failure for the old model")
+        assertEquals("0.2.0", store.model()!!.version)
+        assertEquals(ModelState.READY, store.status.value.state)
+        assertTrue(store.file(replaced.sha256).exists())
+    }
+
     @Test fun onlyHttpsOutsideDebugLoopback() {
         publish(tinyModel())
         assertEquals(ModelState.FAILED_PERMANENT, delivery(loopback = false).run())

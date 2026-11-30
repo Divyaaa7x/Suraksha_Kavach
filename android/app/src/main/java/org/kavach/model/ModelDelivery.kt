@@ -51,12 +51,14 @@ internal fun parseManifest(manifest: ByteArray, signatureB64: String, trust: Mod
     }
 }
 
-private val versionOrder = Comparator<ModelEntry> { a, b ->
-    val x = a.version.split('.', '-').map { it.toIntOrNull() ?: 0 }
-    val y = b.version.split('.', '-').map { it.toIntOrNull() ?: 0 }
-    (0 until maxOf(x.size, y.size)).map { x.getOrElse(it) { 0 }.compareTo(y.getOrElse(it) { 0 }) }
+private fun compareVersions(a: String, b: String): Int {
+    val x = a.split('.', '-').map { it.toIntOrNull() ?: 0 }
+    val y = b.split('.', '-').map { it.toIntOrNull() ?: 0 }
+    return (0 until maxOf(x.size, y.size)).map { x.getOrElse(it) { 0 }.compareTo(y.getOrElse(it) { 0 }) }
         .firstOrNull { it != 0 } ?: 0
 }
+
+private val versionOrder = Comparator<ModelEntry> { a, b -> compareVersions(a.version, b.version) }
 
 private class Stopped : Exception()
 
@@ -106,8 +108,14 @@ class ModelDelivery(
         if (entries.isEmpty()) return set(ModelState.MANIFEST_INVALID, "Manifest lists no $MODEL_ID model")
         val entry = entries.filter { it.compatible(appVersionCode) }.maxWithOrNull(versionOrder)
             ?: return set(ModelState.INCOMPATIBLE, "No published model works with this app version")
-        store.update { it.copy(expectedBytes = entry.bytes) }
         val current = store.status.value
+        // A validly signed but older manifest (replay, stale mirror) must not replace a newer model.
+        // To withdraw a model, publish a higher version.
+        current.active?.let {
+            if (compareVersions(entry.version, it.version) < 0)
+                return set(ModelState.READY, "Ignoring an older published model (${entry.version})")
+        }
+        store.update { it.copy(expectedBytes = entry.bytes) }
         if (current.badSha == entry.sha256) return set(ModelState.ROLLBACK_ACTIVE, "Keeping the previous model")
         if (current.active?.sha256 == entry.sha256) {
             store.update { it.copy(downloadedBytes = entry.bytes) }

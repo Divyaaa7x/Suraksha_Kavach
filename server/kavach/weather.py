@@ -7,6 +7,7 @@ otherwise the pinned snapshot under ml/data/weather is replayed.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import threading
@@ -54,7 +55,8 @@ class Resilient:
     def __init__(self, get: Callable[[str, float], bytes] = http_get, timeout: float = 10.0,
                  attempts: int = 3, backoff: float = 0.5, ttl: float = 900.0,
                  threshold: int = 3, cooldown: float = 60.0,
-                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
+                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
+                 max_entries: int = 32):
         self.get, self.timeout, self.attempts, self.backoff = get, timeout, attempts, backoff
         self.ttl, self.threshold, self.cooldown = ttl, threshold, cooldown
         self.clock, self.sleep = clock, sleep
@@ -62,6 +64,9 @@ class Resilient:
         self.failures = 0
         self.open_until = 0.0
         self.lock = threading.Lock()
+        self.max_entries = max_entries
+        # One outbound request at a time, so a slow provider cannot tie up every worker thread.
+        self.in_flight = threading.Lock()
 
     def fetch(self, url: str) -> tuple[bytes, str]:
         """Return (body, retrieved_at). A cached body keeps its original retrieval time."""
@@ -71,6 +76,14 @@ class Resilient:
                 return hit[1], hit[2]
             if self.clock() < self.open_until:
                 raise WeatherUnavailable("circuit breaker open")
+        if not self.in_flight.acquire(blocking=False):
+            raise WeatherUnavailable("provider busy with another request")
+        try:
+            return self._fetch(url)
+        finally:
+            self.in_flight.release()
+
+    def _fetch(self, url: str) -> tuple[bytes, str]:
         error: Exception | None = None
         for attempt in range(self.attempts):
             try:
@@ -78,13 +91,17 @@ class Resilient:
                 retrieved = utc_now()
                 with self.lock:
                     self.failures, self.open_until = 0, 0.0
+                    self.cache.pop(url, None)
                     self.cache[url] = (self.clock(), body, retrieved)
+                    while len(self.cache) > self.max_entries:
+                        del self.cache[next(iter(self.cache))]  # oldest first
                 return body, retrieved
             except urllib.error.HTTPError as exc:
                 error = exc
-                if exc.code < 500 and exc.code != 429:  # our request is wrong; retrying cannot help
-                    break
-            except (OSError, TimeoutError) as exc:
+                if exc.code < 500 and exc.code != 429:
+                    # Our request is wrong: retrying cannot help, and it says nothing about the provider's health.
+                    raise WeatherUnavailable(f"provider request failed: {exc}") from exc
+            except (OSError, http.client.HTTPException) as exc:
                 error = exc
             if attempt + 1 < self.attempts:
                 self.sleep(self.backoff * 2 ** attempt)
@@ -262,6 +279,8 @@ def weather(kind: str = Query(default="forecast", pattern="^(forecast|reanalysis
                     first, last = start or str(today - timedelta(days=12)), end or str(today - timedelta(days=6))
                     if not 0 <= (datetime.fromisoformat(last) - datetime.fromisoformat(first)).days <= 31:
                         raise HTTPException(422, "history range must be 0 to 31 days")
+                    if datetime.fromisoformat(last).date() > today:
+                        raise HTTPException(422, "history dates cannot be in the future")
                     records = _live.history(first, last)
                 mode = "live"
             except WeatherUnavailable as exc:

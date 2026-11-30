@@ -1,5 +1,7 @@
+import http.client
 import json
 import shutil
+import threading
 import urllib.error
 from datetime import datetime, timedelta, timezone
 
@@ -41,14 +43,14 @@ def test_retry_then_cache():
     assert calls == [7, 7, 7]
 
 
-def test_breaker_opens_and_recovers_and_4xx_is_not_retried():
+def test_breaker_opens_and_recovers():
     now, calls = [0.0], []
 
     def get(url, timeout):
         calls.append(url)
-        raise urllib.error.HTTPError(url, 400, "bad", {}, None)
+        raise urllib.error.HTTPError(url, 500, "bad", {}, None)
 
-    c = client(get, threshold=2, cooldown=60, clock=lambda: now[0])
+    c = client(get, attempts=1, threshold=2, cooldown=60, clock=lambda: now[0])
     for _ in range(2):
         with pytest.raises(W.WeatherUnavailable):
             c.fetch("u")
@@ -59,6 +61,66 @@ def test_breaker_opens_and_recovers_and_4xx_is_not_retried():
     now[0] = 61
     c.get = lambda url, timeout: b"ok"
     assert c.fetch("u")[0] == b"ok"
+
+
+def test_a_bad_request_is_not_retried_and_does_not_open_the_breaker():
+    calls = []
+
+    def get(url, timeout):
+        calls.append(url)
+        raise urllib.error.HTTPError(url, 400, "bad", {}, None)
+
+    c = client(get, threshold=2)
+    for _ in range(5):
+        with pytest.raises(W.WeatherUnavailable, match="provider request failed"):
+            c.fetch("u")
+    assert len(calls) == 5
+
+
+def test_truncated_response_is_a_provider_failure():
+    def get(url, timeout):
+        raise http.client.IncompleteRead(b"half")
+
+    with pytest.raises(W.WeatherUnavailable):
+        client(get).fetch("u")
+
+
+def test_cache_is_bounded():
+    c = client(lambda url, timeout: b"ok", max_entries=3)
+    for i in range(10):
+        c.fetch(f"u{i}")
+    assert list(c.cache) == ["u7", "u8", "u9"]
+
+
+def test_only_one_provider_request_runs_at_a_time():
+    inside, release = threading.Event(), threading.Event()
+
+    def get(url, timeout):
+        inside.set()
+        release.wait(5)
+        return b"ok"
+
+    c = client(get)
+    first = threading.Thread(target=c.fetch, args=("a",))
+    first.start()
+    assert inside.wait(5)
+    try:
+        with pytest.raises(W.WeatherUnavailable, match="busy"):
+            c.fetch("b")
+    finally:
+        release.set()
+        first.join(5)
+    assert c.fetch("b")[0] == b"ok"
+
+
+def test_future_history_dates_are_rejected(monkeypatch):
+    app = FastAPI()
+    app.include_router(W.router)
+    monkeypatch.setenv("KAVACH_WEATHER_LIVE", "1")
+    monkeypatch.setattr(W._live, "client", client(lambda url, timeout: pytest.fail("must not call the provider")))
+    start = datetime.now(timezone.utc).date() + timedelta(days=2)
+    response = TestClient(app).get(f"/v1/weather?kind=reanalysis&start={start}&end={start + timedelta(days=1)}")
+    assert response.status_code == 422
 
 
 def test_pinned_snapshot_replays_with_provenance():
