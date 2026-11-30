@@ -65,6 +65,11 @@ class KavachApp : Application() {
         db = Room.databaseBuilder(this, KavachDb::class.java, "kavach.db")
             .addMigrations(migration1To2)
             .build()
+        // Model delivery runs on its own thread and never holds up the app.
+        Thread({
+            runCatching { org.kavach.model.ModelWork.start(this) }
+                .onFailure { Log.w("KavachApp", "Model delivery could not start", it) }
+        }, "model-start").start()
         Thread({
             try {
                 val pack = PackLoader.load({ name -> assets.open("pack/$name").use { it.readBytes() } })

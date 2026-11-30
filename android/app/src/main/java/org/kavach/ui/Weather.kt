@@ -70,6 +70,17 @@ internal fun aqiColor(aqi: Int): Long = when {
     else -> 0xFFBF5AF2
 }
 
+/** Age line for the chip itself; null while the reading is fresh and the phone is online. */
+internal fun weatherAgeNote(minutes: Long, online: Boolean): String? {
+    if (online && minutes < 30) return null
+    val age = when {
+        minutes < 60 -> "$minutes min"
+        minutes < 1440 -> "${minutes / 60} h ${minutes % 60} min"
+        else -> "${minutes / 1440} d"
+    }
+    return if (online) "Old · $age" else "Offline · $age old"
+}
+
 private fun getJson(url: String): Map<*, *> {
     val connection = (URL(url).openConnection() as HttpURLConnection).apply {
         connectTimeout = 6000
@@ -131,6 +142,13 @@ fun WeatherChip(modifier: Modifier, online: Boolean, fix: Pair<Double, Double>?)
     var weather by remember { mutableStateOf(load(context)) }
     var open by remember { mutableStateOf(false) }
     var mine by remember { mutableStateOf(false) }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            now = System.currentTimeMillis()
+        }
+    }
 
     LaunchedEffect(online, fix) {
         while (online) {
@@ -174,9 +192,8 @@ fun WeatherChip(modifier: Modifier, online: Boolean, fix: Pair<Double, Double>?)
             }
             val w = weather
             if (w != null) {
-                val minutes = (System.currentTimeMillis() - w.atMs) / 60_000
-                if (minutes >= 30) Text("Old reading: ${minutes / 60} h ${minutes % 60} min", fontSize = 10.sp,
-                    color = Color(0xFFFF9F0A))
+                val minutes = (maxOf(now, w.atMs) - w.atMs) / 60_000
+                weatherAgeNote(minutes, online)?.let { Text(it, fontSize = 10.sp, color = Color(0xFFFF9F0A)) }
                 if (open) Text("${if (mine) "Near you" else "Medak (pilot)"} · $minutes min ago · Open-Meteo",
                     fontSize = 10.sp)
             }

@@ -9,15 +9,16 @@ import uuid
 from typing import Any, Awaitable, Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .service import Hub
-from .pack import demo_signing_key
+from .pack import DEMO_KEYS, demo_signing_key
 from .signing import sign_body
 from .offline_map import OfflineMap
 from .operations import OperationsStore, demo_warning_fixture
@@ -28,6 +29,38 @@ PACK_DIR = Path(os.environ.get("KAVACH_PACK_DIR", ROOT / "data" / "packs" / "kav
 DB_PATH = Path(os.environ.get("KAVACH_DB", ROOT / "data" / "hub.sqlite3"))
 STATIC = ROOT / "server" / "static"
 MAX_API_BODY_BYTES = 512 * 1024
+SUPERVISOR_ID, COMMANDER_ID = "demo-supervisor-01", "demo-commander-01"
+PRIVILEGED_ACTORS = (COMMANDER_ID, SUPERVISOR_ID)
+ACTOR_TOKEN_HEADER = "X-Kavach-Actor-Token"
+
+
+def parse_actor_tokens(raw: str) -> dict[str, str]:
+    """KAVACH_ACTOR_TOKENS format: actor_id=token[,actor_id=token]."""
+    tokens: dict[str, str] = {}
+    for item in filter(None, (part.strip() for part in raw.split(","))):
+        actor, sep, token = item.partition("=")
+        if not sep:
+            raise ValueError("KAVACH_ACTOR_TOKENS entries must be actor_id=token")
+        tokens[actor.strip()] = token.strip()
+    return tokens
+
+
+def validate_actor_tokens(tokens: dict[str, str], hub_token: str) -> None:
+    # Error text never includes a token value.
+    if set(tokens) - set(PRIVILEGED_ACTORS):
+        raise ValueError(f"KAVACH_ACTOR_TOKENS actors must be among {PRIVILEGED_ACTORS}")
+    if any(len(t) < 32 or not t.isascii() for t in tokens.values()):
+        raise ValueError("KAVACH_ACTOR_TOKENS tokens must be at least 32 ASCII characters")
+    if len(set(tokens.values())) != len(tokens) or hub_token in tokens.values():
+        raise ValueError("KAVACH_ACTOR_TOKENS tokens must differ from each other and from the hub token")
+
+
+def is_local_request(request: Request) -> bool:
+    """Browser or tool on the hub machine itself: loopback peer, loopback Host, same origin."""
+    origin = request.headers.get("origin")
+    return (request.client is not None and request.client.host in {"127.0.0.1", "::1"}
+            and request.url.hostname in {"127.0.0.1", "::1", "localhost"}
+            and (origin is None or urlsplit(origin).netloc == request.headers.get("host")))
 
 
 class ApiBodyLimitMiddleware:
@@ -205,7 +238,8 @@ def offline_map_archive_path(metadata: dict, release_data: str | Path | None = N
 def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
                demo_approvals_enabled: bool | None = None,
                hub_token: str | None = None,
-               routes_db_path: Path | None = None) -> FastAPI:
+               routes_db_path: Path | None = None,
+               actor_tokens: dict[str, str] | None = None) -> FastAPI:
     if demo_approvals_enabled is None:
         demo_approvals_enabled = os.environ.get("KAVACH_DEMO_MODE", "").lower() in {"1", "true", "yes"}
     if hub_token is None:
@@ -213,6 +247,9 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
     hub_token = hub_token.strip()
     if hub_token and len(hub_token.encode("utf-8")) < 32:
         raise ValueError("KAVACH_HUB_TOKEN must contain at least 32 UTF-8 bytes")
+    if actor_tokens is None:
+        actor_tokens = parse_actor_tokens(os.environ.get("KAVACH_ACTOR_TOKENS", ""))
+    validate_actor_tokens(actor_tokens, hub_token)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     pack_dir = Path(pack_dir)
     offline_meta_path = pack_dir / "offline_map.json"
@@ -243,7 +280,34 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
     @app.get("/v1/health")
     def health():
         return {**hub.health(), "demo_approvals_enabled": demo_approvals_enabled,
-                "hub_auth_enabled": bool(hub_token)}
+                "hub_auth_enabled": bool(hub_token),
+                "actor_auth": "tokens" if actor_tokens else "local-only"}
+
+    def has_actor_token(request: Request, actors: tuple[str, ...]) -> bool:
+        supplied = request.headers.get(ACTOR_TOKEN_HEADER, "").encode("latin-1")
+        return any(a in actor_tokens and hmac.compare_digest(supplied, actor_tokens[a].encode()) for a in actors)
+
+    def require_actor(request: Request, *actors: str) -> None:
+        """Naming an actor_id proves nothing: demand that actor's token, or (unconfigured) the hub machine."""
+        if any(a not in PRIVILEGED_ACTORS for a in actors):
+            raise HTTPException(403, "authorized demo identity required")
+        if actor_tokens:
+            if not has_actor_token(request, actors):
+                raise HTTPException(403, f"actor token required for {actors[0]}",
+                                    headers={"X-Kavach-Actor-Required": actors[0]})
+        elif not is_local_request(request):
+            raise HTTPException(403, "privileged operations are limited to the hub machine until "
+                                     "KAVACH_ACTOR_TOKENS is configured")
+
+    def submit_remote(request: Request, event: Any) -> dict:
+        """Demo signing keys are public, so a signature alone cannot admit a new approval from the network."""
+        if (isinstance(event, dict) and event.get("kind") == "APPROVAL"
+                and event.get("event_id") not in hub.inventory()
+                and not (has_actor_token(request, (SUPERVISOR_ID,)) if actor_tokens else is_local_request(request))):
+            return {"status": "rejected", "reason": "a new approval needs the supervisor actor token"
+                    if actor_tokens else "new approvals are limited to the hub machine until "
+                    "KAVACH_ACTOR_TOKENS is configured"}
+        return hub.submit(event)
 
     def ops_call(fn, *args, **kwargs):
         try:
@@ -268,15 +332,17 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
         return ops_call(operations.warning_history, warning_id)
 
     @app.post("/v1/ops/warnings/import")
-    def ops_import_warning(payload: dict):
+    def ops_import_warning(payload: dict, request: Request):
         if not operations.demo_mode:
             raise HTTPException(403, "operations demo mode is disabled; set KAVACH_DEMO_MODE=1")
+        require_actor(request, *PRIVILEGED_ACTORS)
         return ops_call(operations.import_warning, payload)
 
     @app.post("/v1/ops/warnings/import-cap")
-    def ops_import_cap(req: OpsCapImportRequest):
+    def ops_import_cap(req: OpsCapImportRequest, request: Request):
         if not operations.demo_mode:
             raise HTTPException(403, "operations demo mode is disabled; set KAVACH_DEMO_MODE=1")
+        require_actor(request, *PRIVILEGED_ACTORS)
         return ops_call(operations.import_cap_xml, req.xml, req.source_url, req.source_class)
 
     @app.get("/v1/ops/exposure")
@@ -312,12 +378,19 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
         return assigned
 
     @app.post("/v1/ops/missions")
-    def ops_create_mission(req: OpsMissionRequest):
+    def ops_create_mission(req: OpsMissionRequest, request: Request):
+        require_actor(request, req.actor_id)
         return ops_call(operations.create_mission, req.crossing_id, req.squad_id, req.priority,
                         req.warning_id, req.actor_role, req.actor_id, req.idempotency_key)
 
     @app.post("/v1/ops/missions/{mission_id}/transition")
-    def ops_transition(mission_id: str, req: OpsTransitionRequest):
+    def ops_transition(mission_id: str, req: OpsTransitionRequest, request: Request):
+        if req.actor_role == "system":
+            raise HTTPException(403, "system actor is server-only")
+        if req.to_state in {"SUBMITTED", "VERIFIED", "REJECTED"}:
+            raise HTTPException(422, "use the observation submit and verify endpoints for this state")
+        if req.actor_role in {"commander", "supervisor"}:
+            require_actor(request, req.actor_id)
         return ops_call(operations.transition, mission_id, req.to_state, req.actor_role,
                         req.idempotency_key, req.actor_id)
 
@@ -332,20 +405,25 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
     @app.post("/v1/ops/missions/{mission_id}/observations")
     def ops_submit_inspection(mission_id: str, req: OpsInspectionRequest):
         mission = ops_call(operations.get_mission, mission_id)
-        if mission["state"] != "IN_PROGRESS":
+        signed = req.signed_event
+        event_body = {k: v for k, v in signed.items() if k not in ("signature", "key_id", "received_at")}
+        # A retry of an already stored observation must reach duplicate detection, whatever the state is now.
+        stored = isinstance(event_body.get("event_id"), str) and operations.db.execute(
+            "SELECT 1 FROM observations WHERE observation_id=? AND mission_id=?",
+            (event_body["event_id"], mission_id)).fetchone()
+        if mission["state"] != "IN_PROGRESS" and not stored:
             raise HTTPException(409, "mission must be IN_PROGRESS before submitting inspection")
         if not operations.db.execute(
             "SELECT 1 FROM responders WHERE responder_id=? AND squad_id=? AND active=1",
             (req.actor_id, mission["squad_id"]),
         ).fetchone():
             raise HTTPException(403, "responder is not an active member of the assigned squad")
-        signed = req.signed_event
-        event_body = {k: v for k, v in signed.items() if k not in ("signature", "key_id", "received_at")}
         if (event_body.get("kind") != "OBSERVATION" or
                 event_body.get("asset_id") != mission["crossing_id"] or
                 event_body.get("origin_key_id") != req.actor_id or
                 event_body.get("observation_type") != req.observed_status or
-                event_body.get("note") != req.notes):
+                event_body.get("note") != req.notes or
+                event_body.get("observed_at") != req.observed_at):
             raise HTTPException(422, "signed observation must match the assigned crossing, responder, status and notes")
         if req.coordinates is not None:
             position = event_body.get("position") or {}
@@ -371,7 +449,8 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
         return operations.list_observations()
 
     @app.post("/v1/ops/observations/{observation_id}/verify")
-    def ops_verify_inspection(observation_id: str, req: OpsVerifyRequest):
+    def ops_verify_inspection(observation_id: str, req: OpsVerifyRequest, request: Request):
+        require_actor(request, req.actor_id)
         observation = ops_call(operations.get_observation, observation_id)
         if req.decision == "VERIFIED" and observation["observed_status"] == "UNKNOWN":
             raise HTTPException(422, "an UNKNOWN observation cannot change the operational crossing state")
@@ -385,7 +464,7 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
             body = {"event_id": event_id, "kind": "APPROVAL", "asset_id": observation["crossing_id"],
                     "approved_status": approved_status,
                     "approved_at": result["decision_at"],
-                    "rationale": req.rationale.strip(), "source_class": "SIMULATED",
+                    "rationale": result["rationale"].strip(), "source_class": "SIMULATED",
                     "pack_version": hub.pack_version, "origin_key_id": req.actor_id}
             key = demo_signing_key(req.actor_id)
             event = {**body, "signature": sign_body(body, key), "key_id": req.actor_id}
@@ -395,11 +474,12 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
         return result
 
     @app.post("/v1/demo/approvals")
-    def demo_approval(req: DemoApprovalRequest):
+    def demo_approval(req: DemoApprovalRequest, request: Request):
         if not demo_approvals_enabled:
             return JSONResponse({"status": "disabled", "reason": "set KAVACH_DEMO_MODE=1 to enable synthetic approvals"},
                                 status_code=403)
-        key_id = "demo-supervisor-01"
+        require_actor(request, SUPERVISOR_ID)
+        key_id = SUPERVISOR_ID
         body = {
             "event_id": str(uuid.uuid4()),
             "kind": "APPROVAL",
@@ -466,12 +546,12 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
         return hub.statuses(at_risk)
 
     @app.post("/v1/events", status_code=200)
-    def events(payload: dict):
-        return hub.submit(payload)
+    def events(payload: dict, request: Request):
+        return submit_remote(request, payload)
 
     @app.post("/v1/approvals", status_code=200)
-    def approvals(payload: dict):
-        return hub.submit(payload)
+    def approvals(payload: dict, request: Request):
+        return submit_remote(request, payload)
 
     @app.get("/v1/events")
     def list_events(kind: str | None = Query(default=None, pattern="^(OBSERVATION|APPROVAL)$")):
@@ -517,8 +597,13 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
         return {"event_ids": hub.inventory(), "pack_version": hub.pack_version}
 
     @app.post("/v1/sync/batch")
-    def batch(payload: list[dict]):
-        return hub.sync_batch(payload)
+    def batch(payload: list[dict], request: Request):
+        if len(payload) > 100:
+            return hub.sync_batch(payload)  # rejects the oversized batch as a whole
+        return [submit_remote(request, event) for event in payload]
+
+    from .weather import router as weather_router
+    app.include_router(weather_router)
 
     if STATIC.exists():
         app.mount("/static", StaticFiles(directory=STATIC), name="static")

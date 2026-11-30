@@ -6,9 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.CompositionLocalProvider
@@ -138,12 +135,6 @@ fun AtlasHome(vm: KavachViewModel, onRequestLocation: () -> Unit, onStartNearby:
     var tilted by remember { mutableStateOf(false) }
     var bearing by remember { mutableStateOf(0f) }
     var backdrop by remember { mutableStateOf<Backdrop?>(null) }
-    var credit by remember { mutableStateOf(true) }
-    // Map data credit shows briefly at launch, then stays available at the bottom of the sheet.
-    LaunchedEffect(Unit) {
-        delay(5000)
-        credit = false
-    }
 
     val index = remember(graph) {
         graph.nodes.values.filter { it.kind != "junction" && it.name.isNotBlank() }
@@ -288,10 +279,6 @@ fun AtlasHome(vm: KavachViewModel, onRequestLocation: () -> Unit, onStartNearby:
                 previewing = previewing, onPreviewDone = { previewing = false }, onBackdrop = { backdrop = it },
                 modifier = Modifier.fillMaxSize(),
             )
-            AnimatedVisibility(credit, Modifier.align(Alignment.BottomCenter).padding(bottom = peek + 2.dp),
-                enter = fadeIn(), exit = fadeOut()) {
-                Text("© OpenStreetMap contributors", fontSize = 9.sp, color = Color.White.copy(alpha = 0.7f))
-            }
         } else if (database != null && mapArea != null) {
             TelanganaOfflineMap(
                 database = database, state = mapArea, graph = graph, statuses = vm.statuses,
@@ -318,6 +305,15 @@ fun AtlasHome(vm: KavachViewModel, onRequestLocation: () -> Unit, onStartNearby:
                     onSelect = { vm.selectedCrossing = it }, highlightedEdges = vm.highlightedRouteEdges,
                     mapHeight = height - peek - 96.dp)
             }
+        }
+
+        // RealMap draws its own credit; the vector and offline canvas maps share this one.
+        if (vector || (database != null && mapArea != null)) {
+            Text("© OpenStreetMap contributors",
+                Modifier.align(Alignment.BottomCenter).padding(bottom = peek + 2.dp)
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 5.dp),
+                fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurface)
         }
 
         WeatherChip(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = 22.dp, top = 8.dp),
@@ -476,6 +472,7 @@ fun AtlasHome(vm: KavachViewModel, onRequestLocation: () -> Unit, onStartNearby:
                 Page.AUDIT -> Column(pageModifier) { AuditScreen(vm) }
                 Page.REGIONS -> Column(pageModifier) {
                     OfflineIndiaCard()
+                    ModelCard()
                     MapScreen(vm)
                 }
             }

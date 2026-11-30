@@ -251,7 +251,7 @@ fun AtlasMap(
     LaunchedEffect(map, tilted) {
         val m = map ?: return@LaunchedEffect
         val current = m.cameraPosition
-        val zoom = if (tilted) maxOf(current.zoom, 15.5) else current.zoom // buildings extrude from zoom 15
+        val zoom = tiltedZoom(current.zoom, tilted)
         m.animateCamera(
             CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder(current).tilt(if (tilted) 58.0 else 0.0).zoom(zoom).build(),
@@ -270,3 +270,10 @@ fun AtlasMap(
 
     AndroidView(factory = { view }, modifier = modifier)
 }
+
+/**
+ * Buildings extrude from zoom 15, so 3D zooms in only when a town is already in view. From farther
+ * out it just tilts: jumping to street level there lands on an arbitrary, often empty, spot.
+ */
+internal fun tiltedZoom(zoom: Double, tilted: Boolean): Double =
+    if (tilted && zoom >= 12.0) maxOf(zoom, 15.5) else zoom

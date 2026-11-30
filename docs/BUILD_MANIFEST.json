@@ -1,0 +1,35 @@
+{
+  "date": "2026-12-01",
+  "branch": "feat/predictive-flood-intelligence-adb-validation",
+  "base": "2fb7983a6acee88aa990c630991fb88d2769f768",
+  "android": {
+    "applicationId": "org.kavach.atlas",
+    "versionName": "0.3.0-prototype",
+    "versionCode": 3,
+    "apk_sha256": null,
+    "apk_bytes": null,
+    "signing": "Android debug",
+    "published": false,
+    "device_tested_apk_sha256": "d02ce42a0e183546d8a02e4897723aab226f44e44007b8ac623feb4f5e5500cf",
+    "device_tested_note": "built from af8e626 with the model registry pointed at the feature branch; no release APK built for the default registry"
+  },
+  "models": [
+    {
+      "id": "incident-text",
+      "version": "0.1.0",
+      "sha256": "6af06a0b790ea051356fc27807fb10a9d264d5c1472917c52aeaba9518154c19",
+      "bytes": 699351,
+      "training_data": "SYNTHETIC"
+    }
+  ],
+  "tests": {
+    "python_server": 175,
+    "python_weather_ml": 20,
+    "dashboard_browser": 7,
+    "android_demo": 74,
+    "android_production": 75,
+    "android_production_skipped": 4,
+    "failures": 0
+  },
+  "regional_route_database_included": false
+}

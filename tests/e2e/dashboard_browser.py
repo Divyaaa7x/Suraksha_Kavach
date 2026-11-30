@@ -20,12 +20,12 @@ ROOT = Path(__file__).resolve().parents[2]
 PACK = ROOT / "data" / "packs" / "kavach-demo-synthetic"
 
 
-def _start_hub(tmp_path, token=None, pack_dir=PACK, routes_db_path=None):
+def _start_hub(tmp_path, token=None, pack_dir=PACK, routes_db_path=None, actor_tokens=None):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     app = create_app(pack_dir, tmp_path / "hub.sqlite3", demo_approvals_enabled=True, hub_token=token,
-                     routes_db_path=routes_db_path)
+                     routes_db_path=routes_db_path, actor_tokens=actor_tokens)
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
@@ -301,6 +301,35 @@ def test_dashboard_online_osrm_failure_is_clear(tmp_path):
             page.get_by_role("button", name="Get online driving directions").click()
             page.wait_for_function("document.querySelector('#coordinateRouteOut').textContent.includes('HTTP 503')")
             assert page.locator("#onlineSteps").is_hidden()
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+
+def test_dashboard_supervisor_actions_prompt_for_the_actor_token(tmp_path):
+    token = "s" * 40
+    url, server, thread = _start_hub(tmp_path, actor_tokens={"demo-supervisor-01": token})
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            page = browser.new_page()
+            prompts = []
+            answers = ["wrong-token", token]
+
+            def answer(dialog):
+                prompts.append(dialog.message)
+                dialog.accept(answers.pop(0))
+
+            page.on("dialog", answer)
+            page.goto(url, wait_until="networkidle")
+            approve = """() => j('/v1/demo/approvals', {method:'POST', headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({asset_id:'C1', approved_status:'VERIFIED_OPEN', rationale:'SYNTHETIC e2e'})})
+              .then(r => r.status, e => e.message)"""
+            assert page.evaluate(approve).endswith("403")
+            assert page.evaluate(approve) == "accepted"
+            assert page.evaluate(approve) == "accepted"  # token kept for the tab
+            assert prompts == ["Actor token for demo-supervisor-01"] * 2
             browser.close()
     finally:
         server.should_exit = True

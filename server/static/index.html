@@ -240,7 +240,22 @@ const indiaCanvas = $('india'), indiaCtx = indiaCanvas.getContext('2d');
 async function j(url, opts) {
   const headers = new Headers(opts?.headers || {});
   if (KAVACH_HUB_TOKEN) headers.set('Authorization', `Bearer ${KAVACH_HUB_TOKEN}`);
-  const r = await fetch(url, {...opts, headers});
+  const send = () => fetch(url, {...opts, headers});
+  const useActorToken = (actor) => {
+    const token = sessionStorage.getItem('kavachActorToken:' + actor);
+    if (token) headers.set('X-Kavach-Actor-Token', token);
+  };
+  let r = await send();
+  // The hub names the identity whose token it needs; ask once per tab, then retry the same request.
+  const actor = r.status === 403 && r.headers.get('X-Kavach-Actor-Required');
+  if (actor) {
+    useActorToken(actor);
+    if (headers.has('X-Kavach-Actor-Token')) r = await send();
+    if (r.status === 403) {
+      const entered = (window.prompt(`Actor token for ${actor}`) || '').trim();
+      if (entered) { sessionStorage.setItem('kavachActorToken:' + actor, entered); useActorToken(actor); r = await send(); }
+    }
+  }
   if (!r.ok) throw new Error(url + ' ' + r.status);
   return r.json();
 }

@@ -9,6 +9,8 @@ import heapq
 import hashlib
 import math
 import sqlite3
+import struct
+from array import array
 from pathlib import Path
 
 from . import graph as G
@@ -19,6 +21,14 @@ MAX_RESULT_POINTS = 50_000
 MAX_COORDINATE_SNAP_M = 5_000.0
 MAX_COORDINATE_EXPANSIONS = 50_000
 MAX_SNAP_EDGE_CANDIDATES = 50_000
+# Share of the unchanged expansion cap spent on the exact all-roads search before the
+# major-road overlay (when the database has one) takes over the middle of the journey.
+LOCAL_SEARCH_SHARE = 0.4
+# A snapped road that connects to fewer nodes than this is an isolated map fragment.
+FRAGMENT_NODES = 500
+MAX_FRAGMENT_SKIPS = 8
+BACKBONE_MIN_SPEED_KMH = 35.0  # matches scripts/route_backbone.py
+BACKBONE_SEGMENT = struct.Struct("<qiq")  # way_id, segment_index, node reached
 
 
 def sample_route_points(points: list[list[float]]) -> tuple[list[list[float]], bool]:
@@ -55,6 +65,7 @@ class StatewideRoutes:
         required = {"route_nodes", "route_edges", "route_crossings", "route_places", "route_metadata"}
         found = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.has_route_edge_cells = "route_edge_cells" in found
+        self.has_backbone = {"route_backbone_nodes", "route_backbone_arcs"} <= found
         if not required <= found:
             self.db.close()
             raise ValueError(f"statewide route database missing tables: {sorted(required - found)}")
@@ -215,8 +226,53 @@ class StatewideRoutes:
         px, py = ux + fraction * dx, uy + fraction * dy
         return fraction, u_lat + fraction * (v_lat - u_lat), u_lon + fraction * (v_lon - u_lon), math.hypot(px, py)
 
+    def _fragment(self, snap: dict, vehicle: str, outward: bool) -> set[int] | None:
+        """Nodes reachable from (outward) or able to reach a snapped segment, if only a few.
+
+        Crossing status is deliberately ignored: only roads that the map itself cuts off
+        may be skipped, never a road separated by a closed or unverified crossing.
+        """
+        bit = VEHICLE_BITS[vehicle]
+        first, second = ("u", "v") if outward else ("v", "u")
+        sql = (f"SELECT {second} FROM route_edges WHERE {first}=? AND oneway != -1 AND (vehicle_mask & ?) != 0 "
+               f"UNION ALL SELECT {first} FROM route_edges WHERE {second}=? AND oneway != 1 "
+               "AND (vehicle_mask & ?) != 0")
+        ahead, behind = (snap["v"], snap["u"]) if outward else (snap["u"], snap["v"])
+        seen = set()
+        if snap["oneway"] != -1:
+            seen.add(ahead)
+        if snap["oneway"] != 1:
+            seen.add(behind)
+        stack = list(seen)
+        while stack:
+            node = stack.pop()
+            for (neighbor,) in self.db.execute(sql, (node, bit, node, bit)):
+                if neighbor not in seen:
+                    seen.add(neighbor)
+                    stack.append(neighbor)
+            if len(seen) >= FRAGMENT_NODES:
+                return None
+        return seen
+
+    def _connected_snap(self, snap: dict, other: dict, outward: bool, lat: float, lon: float,
+                        max_snap_m: float, vehicle: str, policy: str,
+                        statuses: dict[str, str]) -> tuple[dict, int]:
+        """Pass over isolated fragments; keep the nearest road if nothing connected is in range."""
+        skipped: set[tuple[int, int]] = set()
+        candidate = snap
+        while len(skipped) < MAX_FRAGMENT_SKIPS:
+            fragment = self._fragment(candidate, vehicle, outward)
+            if fragment is None or other["u"] in fragment or other["v"] in fragment:
+                return candidate, len(skipped)
+            skipped.add((candidate["way_id"], candidate["segment_index"]))
+            candidate = self._coordinate_snap(lat, lon, max_snap_m, vehicle, policy, statuses, skipped)
+            if candidate is None or candidate.get("error"):
+                break
+        return snap, 0
+
     def _coordinate_snap(self, lat: float, lon: float, max_snap_m: float, vehicle: str,
-                         policy: str, statuses: dict[str, str]) -> dict | None:
+                         policy: str, statuses: dict[str, str],
+                         skip: set[tuple[int, int]] = frozenset()) -> dict | None:
         tables = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "route_node_cells" not in tables:
             return None
@@ -255,7 +311,8 @@ class StatewideRoutes:
         for edge in rows:
             length, speed = edge["length_m"], edge["speed_kmh"]
             if (not math.isfinite(length) or length <= 0 or not math.isfinite(speed)
-                    or speed <= 0 or speed > MAX_SPEED_KMH or edge["vehicle_mask"] & bit == 0):
+                    or speed <= 0 or speed > MAX_SPEED_KMH or edge["vehicle_mask"] & bit == 0
+                    or (edge["way_id"], edge["segment_index"]) in skip):
                 continue
             crossing_id = f"OSM-W{edge['crossing_way_id']}" if edge["crossing_way_id"] is not None else None
             if crossing_id:
@@ -279,6 +336,84 @@ class StatewideRoutes:
                     "fraction": fraction, "lat": snap_lat,
                     "lon": snap_lon, "distance_m": distance})
         return nearest[1] if nearest else None
+
+    def _backbone_search(self, entries: dict[int, float], exits: dict[int, float], bit: int,
+                         crossing_open, budget: int) -> tuple[tuple | None, int]:
+        """Landmark A* over the major-road overlay between locally reached junctions.
+
+        Returns ((total_s, entry, exit, segment_rows, node_ids) or None, expansions).
+        """
+        marks: dict[int, tuple[array, array] | None] = {}
+
+        def landmark(node: int):
+            if node not in marks:
+                row = self.db.execute("SELECT from_landmarks,to_landmarks FROM route_backbone_nodes "
+                                      "WHERE osm_id=?", (node,)).fetchone()
+                marks[node] = None if row is None else (array("f", row[0]), array("f", row[1]))
+            return marks[node]
+
+        starts = {n: c for n, c in entries.items() if landmark(n) is not None}
+        goals = {n: c for n, c in exits.items() if landmark(n) is not None}
+        if not starts or not goals:
+            return None, 0
+        size = len(landmark(next(iter(goals)))[0])
+        # d(v,t)+c(t) >= d(L,t)+c(t)-d(L,v) and >= d(v,L)-(d(t,L)-c(t)), minimised over goals t.
+        reach = [min(landmark(t)[0][i] + c for t, c in goals.items()) for i in range(size)]
+        leave = [max(landmark(t)[1][i] - c for t, c in goals.items()) for i in range(size)]
+        floor = min(goals.values())
+
+        def heuristic(node: int) -> float:
+            from_mark, to_mark = landmark(node)
+            value = floor
+            for i in range(size):
+                for bound in (reach[i] - from_mark[i], to_mark[i] - leave[i]):
+                    if value < bound < math.inf:
+                        value = bound
+            return max(floor, value - 0.1)  # float32 rounding margin
+
+        best = dict(starts)
+        previous: dict[int, tuple[int, bytes]] = {}
+        queue = [(cost + heuristic(node), cost, node) for node, cost in starts.items()]
+        heapq.heapify(queue)
+        found: tuple[float, int] | None = None
+        expanded = 0
+        while queue:
+            estimate, cost, node = heapq.heappop(queue)
+            if found is not None and estimate >= found[0]:
+                break
+            if cost != best[node]:
+                continue
+            if node in goals and (found is None or cost + goals[node] < found[0]):
+                found = (cost + goals[node], node)
+            if expanded >= budget:
+                break
+            expanded += 1
+            for arc in self.db.execute("SELECT v,seconds,segments,crossings FROM route_backbone_arcs "
+                                       "WHERE u=? AND (vehicle_mask & ?) != 0", (node, bit)):
+                neighbor, candidate = arc["v"], cost + arc["seconds"]
+                if candidate >= best.get(neighbor, math.inf) or landmark(neighbor) is None:
+                    continue
+                if not all(crossing_open(way) for (way,) in struct.iter_unpack("<q", arc["crossings"])):
+                    continue
+                best[neighbor] = candidate
+                previous[neighbor] = (node, arc["segments"])
+                heapq.heappush(queue, (candidate + heuristic(neighbor), candidate, neighbor))
+        if found is None:
+            return None, expanded
+        total, exit_node = found
+        chain: list[bytes] = []
+        entry = exit_node
+        while entry in previous:
+            entry, blob = previous[entry]
+            chain.append(blob)
+        rows, nodes = [], []
+        for blob in reversed(chain):
+            for way_id, segment_index, reached in BACKBONE_SEGMENT.iter_unpack(blob):
+                rows.append(self.db.execute(
+                    "SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
+                    "WHERE e.way_id=? AND e.segment_index=?", (way_id, segment_index)).fetchone())
+                nodes.append(reached)
+        return (total, entry, exit_node, rows, nodes), expanded
 
     def compute_coordinates(self, origin_lat: float, origin_lon: float,
                             destination_lat: float, destination_lon: float,
@@ -323,6 +458,20 @@ class StatewideRoutes:
             return {"result": "DESTINATION_OUTSIDE_COVERAGE", "routes": [], "coverage": self.metadata.get("scope", "installed route graph")}
 
         bit = VEHICLE_BITS[vehicle]
+        origin, origin_skips = self._connected_snap(origin, destination, True, origin_lat, origin_lon,
+                                                    max_snap_m, vehicle, policy, statuses)
+        destination, destination_skips = self._connected_snap(destination, origin, False, destination_lat,
+                                                              destination_lon, max_snap_m, vehicle, policy,
+                                                              statuses)
+        kinds: dict[int, str] = {}
+
+        def crossing_open(way_id: int) -> bool:
+            if way_id not in kinds:
+                row = self.db.execute("SELECT kind FROM route_crossings WHERE way_id=?", (way_id,)).fetchone()
+                kinds[way_id] = row["kind"] if row else "crossing"
+            crossing_id = f"OSM-W{way_id}"
+            return G.edge_policy_decision(statuses.get(crossing_id, G.UNKNOWN), vehicle,
+                                          G.Crossing(crossing_id, kinds[way_id]), policy)[0]
 
         def crossing_allowed(edge: sqlite3.Row) -> tuple[bool, bool, str | None]:
             if edge["crossing_way_id"] is None:
@@ -394,38 +543,19 @@ class StatewideRoutes:
         expanded = 0
         blocked: set[tuple[int, int]] = set()
 
-        def clean(queue: list[tuple[float, int]], costs: dict[int, float]) -> None:
-            while queue and queue[0][0] != costs.get(queue[0][1]):
-                heapq.heappop(queue)
+        local_budget = (max(1, int(max_expanded_nodes * LOCAL_SEARCH_SHARE))
+                        if self.has_backbone else max_expanded_nodes)
+        unfinished = False
 
-        while forward_queue and reverse_queue:
-            clean(forward_queue, best)
-            clean(reverse_queue, reverse_best)
-            if not forward_queue or not reverse_queue:
-                break
-            if target is not None and forward_queue[0][0] + reverse_queue[0][0] >= target[0]:
-                break
-            forward = forward_queue[0][0] <= reverse_queue[0][0]
-            queue, costs = (forward_queue, best) if forward else (reverse_queue, reverse_best)
-            cost, node = heapq.heappop(queue)
-            expanded += 1
-            if expanded > max_expanded_nodes:
-                return {"result": "SEARCH_LIMIT_REACHED", "routes": [], "expanded_nodes": expanded - 1,
-                        "caveat": "Coordinate routing reached its bounded node-expansion limit."}
-            if node in (reverse_best if forward else best):
-                total = cost + (reverse_best if forward else best)[node]
-                if target is None or total < target[0]:
-                    target = (total, node)
-            if forward:
-                sql = ("SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
-                       "WHERE e.u=? AND e.oneway != -1 AND (e.vehicle_mask & ?) != 0 "
-                       "UNION ALL SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
-                       "WHERE e.v=? AND e.oneway != 1 AND (e.vehicle_mask & ?) != 0")
-            else:
-                sql = ("SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
-                       "WHERE e.v=? AND e.oneway != -1 AND (e.vehicle_mask & ?) != 0 "
-                       "UNION ALL SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c ON c.way_id=e.crossing_way_id "
-                       "WHERE e.u=? AND e.oneway != 1 AND (e.vehicle_mask & ?) != 0")
+        def relax(node: int, cost: float, forward: bool, queue: list, major_only: bool = False):
+            """Expand one node of either search, yielding neighbours whose cost improved."""
+            costs = best if forward else reverse_best
+            here, there = ("u", "v") if forward else ("v", "u")
+            major = f" AND e.speed_kmh >= {BACKBONE_MIN_SPEED_KMH}" if major_only else ""
+            select = ("SELECT e.*,c.kind FROM route_edges e LEFT JOIN route_crossings c "
+                      "ON c.way_id=e.crossing_way_id ")
+            sql = (f"{select}WHERE e.{here}=? AND e.oneway != -1 AND (e.vehicle_mask & ?) != 0{major} "
+                   f"UNION ALL {select}WHERE e.{there}=? AND e.oneway != 1 AND (e.vehicle_mask & ?) != 0{major}")
             for edge in self.db.execute(sql, (node, bit, node, bit)):
                 allowed, _, crossing_id = crossing_allowed(edge)
                 if not allowed:
@@ -445,12 +575,78 @@ class StatewideRoutes:
                         next_node[neighbor] = (node, edge)
                         reverse_suffix[neighbor] = reverse_suffix[node]
                     heapq.heappush(queue, (candidate, neighbor))
-                    other_costs = reverse_best if forward else best
-                    if neighbor in other_costs:
-                        total = candidate + other_costs[neighbor]
-                        if target is None or total < target[0]:
-                            target = (total, neighbor)
+                    yield neighbor, candidate
 
+        def finish_chains(frontier: list, forward: bool, budget: int) -> int:
+            """Carry the local frontier along major roads to the next junction ahead.
+
+            Without this a route could double back to a junction behind the point where
+            the local search happened to stop.
+            """
+            costs = best if forward else reverse_best
+            queue = list(frontier)
+            used = 0
+            while queue and used < budget:
+                cost, node = heapq.heappop(queue)
+                if cost != costs.get(node) or self.db.execute(
+                        "SELECT 1 FROM route_backbone_nodes WHERE osm_id=?", (node,)).fetchone():
+                    continue
+                used += 1
+                for _ in relax(node, cost, forward, queue, major_only=True):
+                    pass
+            return used
+
+        def clean(queue: list[tuple[float, int]], costs: dict[int, float]) -> None:
+            while queue and queue[0][0] != costs.get(queue[0][1]):
+                heapq.heappop(queue)
+
+        while forward_queue and reverse_queue:
+            clean(forward_queue, best)
+            clean(reverse_queue, reverse_best)
+            if not forward_queue or not reverse_queue:
+                break
+            if target is not None and forward_queue[0][0] + reverse_queue[0][0] >= target[0]:
+                break
+            forward = forward_queue[0][0] <= reverse_queue[0][0]
+            queue = forward_queue if forward else reverse_queue
+            cost, node = heapq.heappop(queue)
+            if expanded >= local_budget:
+                heapq.heappush(queue, (cost, node))  # keep it on the frontier
+                unfinished = True
+                break
+            expanded += 1
+            if node in (reverse_best if forward else best):
+                total = cost + (reverse_best if forward else best)[node]
+                if target is None or total < target[0]:
+                    target = (total, node)
+            other_costs = reverse_best if forward else best
+            for neighbor, candidate in relax(node, cost, forward, queue):
+                if neighbor in other_costs:
+                    total = candidate + other_costs[neighbor]
+                    if target is None or total < target[0]:
+                        target = (total, neighbor)
+
+        strategy = "exact_all_roads"
+        bridge = None
+        if unfinished:
+            found = None
+            if self.has_backbone:
+                spare = (max_expanded_nodes - expanded) // 2
+                for frontier, forward in ((forward_queue, True), (reverse_queue, False)):
+                    expanded += finish_chains(frontier, forward, spare // 2)
+                found, used = self._backbone_search(best, reverse_best, bit, crossing_open,
+                                                    max_expanded_nodes - expanded)
+                expanded += used
+            if found is not None and (target is None or found[0] < target[0]):
+                total, entry, exit_node, edges, nodes = found
+                target = (total, entry)
+                bridge = (exit_node, edges, nodes)
+                strategy = "major_road_overlay"
+            elif found is None:
+                # An unproven meeting point is not reported: no route claim without a finished search.
+                return {"result": "SEARCH_LIMIT_REACHED", "routes": [], "expanded_nodes": expanded,
+                        "policy": policy, "vehicle": vehicle,
+                        "caveat": "No route was found within the bounded search. This does not prove that none exists."}
         route = direct
         if target is not None:
             _, meet_node = target
@@ -466,12 +662,17 @@ class StatewideRoutes:
             graph_edges.reverse()
             seed = seeds[node_ids[0]]
             current = meet_node
+            if bridge is not None:
+                current, bridge_edges, bridge_nodes = bridge
+                graph_edges.extend(bridge_edges)
+                node_ids.extend(bridge_nodes)
+            exit_node = current
             while current in next_node:
                 following, edge = next_node[current]
                 graph_edges.append(edge)
                 current = following
                 node_ids.append(current)
-            suffix = reverse_suffix[meet_node]
+            suffix = reverse_suffix[exit_node]
             route_edges = [seed[2], *graph_edges, suffix[2]]
             distance = seed[1] + sum(edge["length_m"] for edge in graph_edges) + suffix[1]
             total_time = seed[0] + sum(edge["length_m"] / edge["speed_kmh"] * 3.6 for edge in graph_edges) + suffix[0]
@@ -505,12 +706,19 @@ class StatewideRoutes:
                 uncertain_crossings.add(crossing_id)
         uncertain_crossings = sorted(uncertain_crossings)
         geometry, truncated = sample_route_points(route["geometry"])
+        note = ""
+        if strategy == "major_road_overlay":
+            note = (" Long-distance search: all roads near both ends and tertiary roads or above in between; "
+                    "a faster route over minor roads may exist.")
+        if origin_skips or destination_skips:
+            note += " An isolated map fragment nearer a requested point was skipped; check the snap distance."
         caveat = ("Road geometry comes from the installed statewide OSM graph; travel time uses OSM road-class speeds, "
                   "not live traffic. No turn-by-turn maneuvers or alternatives are included. OSM coverage is not a field survey.")
         if uncertain_crossings:
             caveat += " Route includes crossing(s) whose current status is unverified; human review is required."
         if truncated:
             caveat += " Display geometry was downsampled to the configured point cap."
+        caveat += note
         return {"result": "ROUTE_CANDIDATE", "routes": [{"rank": 1,
                 "path": ["@origin", *map(str, route["nodes"]), "@destination"],
                 "edges": [f"R{edge['way_id']}.{edge['segment_index']}" for edge in route["edges"]],
@@ -519,6 +727,6 @@ class StatewideRoutes:
                 "destination_snap_distance_m": round(destination["distance_m"], 1),
                 "uncertain_crossings": uncertain_crossings}],
                 "travel_time_s": round(route["cost"], 1), "distance_m": round(route["distance"], 1),
-                "geometry_truncated": truncated, "expanded_nodes": expanded,
+                "geometry_truncated": truncated, "expanded_nodes": expanded, "search_strategy": strategy,
                 "unverified_segments_excluded": len(blocked), "policy": policy, "vehicle": vehicle,
                 "coverage": self.metadata.get("scope", "installed route graph"), "caveat": caveat}

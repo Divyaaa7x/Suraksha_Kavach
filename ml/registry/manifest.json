@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "key_id": "model-demo-01",
+  "models": [
+    {
+      "model_id": "incident-text",
+      "version": "0.1.0",
+      "url": "incident-text-0.1.0.json",
+      "sha256": "6af06a0b790ea051356fc27807fb10a9d264d5c1472917c52aeaba9518154c19",
+      "bytes": 699351,
+      "format": "kavach-linear-v1",
+      "required": true,
+      "min_app_version_code": 3,
+      "feature_schema_version": 1,
+      "licence": "Project-generated SYNTHETIC training data; research prototype use only",
+      "dataset_fingerprint": "sha256:31832ef7f6f7f2d0be8dd4eaf21d7df7b6f054331be7b77aff7602183e43b174",
+      "released_at": "2026-11-30T17:47:18Z"
+    }
+  ]
+}
