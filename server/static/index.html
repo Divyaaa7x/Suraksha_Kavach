@@ -183,12 +183,12 @@
 </script>
 <div class="banner">Decision support only · OSM data is not a field inspection · crossings remain unknown until verified</div>
 <section class="page-intro" aria-labelledby="pageTitle"><p class="eyebrow">Regional operations · Telangana</p><h2 id="pageTitle">Field intelligence, at a glance.</h2><p>Review mapped crossings, compare route candidates, and coordinate field inspections from one workspace.</p></section>
-<details class="card" style="margin:10px 12px 0">
+<details id="hubSecurity" class="card" style="margin:10px 12px 0">
   <summary>Hub connection security</summary>
   <label for="hubToken">Hub access token</label>
   <input id="hubToken" type="password" autocomplete="off" placeholder="Only required when hub token auth is enabled">
   <button id="saveHubToken" type="button">Save for this tab</button>
-  <p class="muted">Use HTTPS for remote access. A token over plain HTTP protects against casual access, not network interception.</p>
+  <p class="muted">The hub token protects operational data. Enter the token supplied by your hub administrator; it stays in this tab only. Use HTTPS for remote access.</p>
 </details>
 <details id="indiaPanel" class="india-overview">
   <summary><span>India overview</span><span class="muted" id="indiaSelection">Telangana selected</span></summary>
@@ -226,6 +226,18 @@
     <div id="mapSearchResults" class="map-search-results" role="group" aria-label="Map search results" hidden></div>
     <p class="muted" id="mapSource" aria-live="polite">Loading offline regional map…</p>
     <p class="muted" id="gver"></p>
+  </section>
+
+  <section class="card" id="showcasePanel" aria-labelledby="showcaseTitle" hidden>
+    <h2 id="showcaseTitle">Map data snapshot</h2>
+    <div class="ops-actions" role="group" aria-label="Showcase map region">
+      <button type="button" data-showcase-state="IN-TG">Telangana</button>
+      <button type="button" data-showcase-state="IN-AP">Andhra Pradesh</button>
+    </div>
+    <div class="inline-fields" id="showcaseMetrics" aria-live="polite"></div>
+    <p class="muted" id="showcaseMapResults" aria-live="polite">Loading map details for this view…</p>
+    <p class="muted" id="showcaseCoverage"></p>
+    <p class="muted">OpenStreetMap features are geographic reference data. Crossing tags do not confirm field conditions; no live incident or inspection results are shown in this public view.</p>
   </section>
 
   <section id="routeSection">
@@ -279,7 +291,7 @@
     </div>
   </section>
 </main>
-<section class="card" style="margin:0 12px 12px" aria-labelledby="opsTitle">
+  <section id="opsSection" class="card" style="margin:0 12px 12px" aria-labelledby="opsTitle">
   <h2 id="opsTitle">Warning replay · field missions</h2>
   <p class="muted">Archived or simulated data only. Warning exposure is geographic screening, not proof of flooding or a bridge closure. Confirm conditions in the field.</p>
   <div class="ops-grid">
@@ -318,7 +330,7 @@
   <div id="opsObservations" class="ops-list" aria-live="polite">Loading submitted inspections…</div>
   <div id="opsActionStatus" class="muted" role="status" aria-live="polite"></div>
 </section>
-<section class="card" style="margin:0 12px 12px">
+<section id="reviewSection" class="card" style="margin:0 12px 12px">
   <h2>Coordinator · field report review</h2>
   <p class="muted">Reports are claims. Review evidence and policy, then record a separate human decision. The optional approval control uses a public synthetic demo key; it is not authentication and is unsuitable for real operations.</p>
   <label>Decision rationale <input id="approvalReason" maxlength="512" placeholder="Required: record the basis for this demo decision"></label>
@@ -342,7 +354,11 @@ async function j(url, opts) {
   const headers = new Headers(opts?.headers || {});
   if (KAVACH_HUB_TOKEN) headers.set('Authorization', `Bearer ${KAVACH_HUB_TOKEN}`);
   const r = await fetch(url, {...opts, headers});
-  if (!r.ok) throw new Error(url + ' ' + r.status);
+  if (!r.ok) {
+    const error = new Error(url + ' ' + r.status);
+    error.status = r.status;
+    throw error;
+  }
   return r.json();
 }
 
@@ -394,7 +410,7 @@ function moveCamera(next) {
     const t = Math.min(1, (now - began) / duration), eased = 1 - (1 - t) ** 3;
     view = {k:start.k + (next.k-start.k)*eased, x:start.x + (next.x-start.x)*eased, y:start.y + (next.y-start.y)*eased};
     draw();
-    if (t < 1) cameraFrame = requestAnimationFrame(tick); else { cameraFrame = 0; view = next; }
+    if (t < 1) cameraFrame = requestAnimationFrame(tick); else { cameraFrame = 0; view = next; scheduleOfflineMap(); }
   };
   cameraFrame = requestAnimationFrame(tick);
 }
@@ -496,7 +512,20 @@ function draw() {
   ctx.clearRect(0, 0, w, h);
   ctx.save();
   ctx.translate(view.x, view.y); ctx.scale(view.k, view.k);
-  if (offlineMap && selectedState === 'IN-TG') {
+  const selectedArea = INDIA?.features.find(area => area.code === selectedState);
+  if (selectedArea) {
+    ctx.beginPath();
+    for (const ring of selectedArea.rings || []) {
+      ring.forEach(([lon, lat], index) => {
+        const [x, y] = toXY(lat, lon);
+        if (index) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+      });
+      ctx.closePath();
+    }
+    ctx.fillStyle = '#edf2ed'; ctx.fill('evenodd');
+    ctx.strokeStyle = '#87988e'; ctx.lineWidth = 1.6 / view.k; ctx.stroke();
+  }
+  if (offlineMap && (G?.offline_map_regions || []).includes(selectedState)) {
     for (const [kind,path] of Object.entries(offlinePaths?.water || {})) {
       ctx.strokeStyle=WATER[kind]||'#8fc6df';ctx.lineWidth=(kind==='river'?3:1.5)/view.k;ctx.stroke(path);
     }
@@ -510,18 +539,17 @@ function draw() {
   if (exposurePath) {
     ctx.save();ctx.fillStyle='#e56b18';ctx.globalAlpha=.12;ctx.fill(exposurePath,'evenodd');ctx.globalAlpha=.75;ctx.strokeStyle='#c85200';ctx.lineWidth=1.5/view.k;ctx.setLineDash([5/view.k,3/view.k]);ctx.stroke(exposurePath);ctx.setLineDash([]);ctx.restore();
   }
-  // Water first, under the roads.
-  for (const [kind, path] of Object.entries(featurePaths)) {
-    ctx.strokeStyle = WATER[kind] || '#4a90c2';
-    ctx.lineWidth = (kind === 'river' ? 3 : 1.5) / view.k;
-    ctx.stroke(path);
+  // Pilot network overlays belong to the installed Telangana region only.
+  if (selectedState === 'IN-TG') {
+    for (const [kind, path] of Object.entries(featurePaths)) {
+      ctx.strokeStyle = WATER[kind] || '#4a90c2';
+      ctx.lineWidth = (kind === 'river' ? 3 : 1.5) / view.k;
+      ctx.stroke(path);
+    }
+    ctx.strokeStyle = '#8a929c'; ctx.lineWidth = 1 / view.k; ctx.stroke(roadPath);
   }
-  // Ordinary roads.
-  ctx.strokeStyle = '#8a929c';
-  ctx.lineWidth = 1 / view.k;
-  ctx.stroke(roadPath);
   // Crossings, coloured by status.
-  for (const e of (view.k > 650 ? crossEdges : [])) {
+  for (const e of (selectedState === 'IN-TG' && view.k > 650 ? crossEdges : [])) {
     const a = G.nodeXY[e.u], b = G.nodeXY[e.v];
     const st = (ST[e.crossing_id] || {}).status || 'UNKNOWN';
     ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
@@ -535,7 +563,7 @@ function draw() {
     }
   }
   // Settlements and facilities.
-  for (const n of (view.k > 650 ? G.nodes : [])) {
+  for (const n of (selectedState === 'IN-TG' && view.k > 650 ? G.nodes : [])) {
     if (n.kind === 'junction') continue;
     const [x,y] = G.nodeXY[n.node_id];
     if (n.kind === 'facility') {
@@ -639,9 +667,25 @@ function setIndiaOverview(data) {
   $('indiaState').addEventListener('change', () => {
     selectedState = $('indiaState').value;
     updateRegionLabels();
+    updateShowcaseCoverage();
     bounds=stateBounds(); fit(); drawIndia(); draw();
   });
   drawIndia();
+}
+
+function updateShowcaseCoverage() {
+  if (!window.KAVACH_PUBLIC_SHOWCASE || !G) return;
+  const region = INDIA?.features.find(area => area.code === selectedState)?.name || selectedState;
+  const installed = (G.offline_map_regions || []).includes(selectedState);
+  $('showcaseCoverage').textContent = installed
+    ? `${region}: detailed offline OpenStreetMap road, waterway, and place data is installed. Crossing features are unverified map tags.`
+    : `${region}: the map shows a public reference boundary only. Detailed offline road and place coverage is not installed for this state.`;
+  $('mapSource').textContent = installed
+    ? 'OpenStreetMap · detailed regional offline map'
+    : 'Natural Earth reference boundary · detailed offline map not installed';
+  $('showcaseMapResults').textContent = installed
+    ? 'Loading roads and places in the visible map area…'
+    : 'No detailed road or place results are available for this state yet.';
 }
 
 function nearestCrossing(px, py) {
@@ -787,7 +831,7 @@ async function loadOfflineMap(){
   const west=Math.max(74,Math.min(...corners.map(p=>p[0]))),east=Math.min(86,Math.max(...corners.map(p=>p[0]))),south=Math.max(7,Math.min(...corners.map(p=>p[1]))),north=Math.min(24,Math.max(...corners.map(p=>p[1])));
   if(east<=west||north<=south)return;
   const zoom=Math.max(6,Math.min(16,Math.round(6+Math.log2(Math.max(view.k,1)/180)))),seq=++mapRequest;
-  try{const q=new URLSearchParams({west,south,east,north,zoom});const data=await j('/v1/offline-map?'+q);if(seq===mapRequest){offlinePaths=buildOfflinePaths(data);offlineMap=data;$('mapSource').textContent=offlineMap.source+' · '+(INDIA.features.find(a=>a.code===selectedState)?.name||'regional')+' offline map';draw();}}
+  try{const q=new URLSearchParams({west,south,east,north,zoom});const data=await j('/v1/offline-map?'+q);if(seq===mapRequest){offlinePaths=buildOfflinePaths(data);offlineMap=data;$('mapSource').textContent=offlineMap.source+' · '+(INDIA.features.find(a=>a.code===selectedState)?.name||'regional')+' offline map';if(window.KAVACH_PUBLIC_SHOWCASE){$('showcaseMapResults').textContent=`Visible map results · ${data.roads.length.toLocaleString('en-IN')} road shapes · ${data.places.length.toLocaleString('en-IN')} places · ${data.waterways.length.toLocaleString('en-IN')} waterways. Counts depend on the current view and zoom.`;}draw();}}
   catch(err){if(seq===mapRequest){$('mapSource').textContent='Offline regional map unavailable: '+err.message;draw();}}
 }
 
@@ -1020,6 +1064,7 @@ async function recordDemoApproval(assetId, approvedStatus) {
 async function init() {
   try {
     const h = await j('/v1/health');
+    window.KAVACH_PUBLIC_SHOWCASE = Boolean(h.hub_auth_enabled && !KAVACH_HUB_TOKEN);
     $('hstat').textContent = `pack ${h.pack_version} · offline · graph ${h.graph_version}`;
     window.DEMO_APPROVALS_ENABLED = Boolean(h.demo_approvals_enabled);
     $('gver').textContent = `Pack created ${h.pack_created_at}. ${h.source_class_note}`;
@@ -1050,10 +1095,44 @@ async function init() {
     $('legend').innerHTML = Object.keys(COLORS).map(k => `<span><i class="dot" style="background:${COLORS[k]}"></i>${k}</span>`).join('')+
       '<span><i class="route-key"></i>candidate route</span><span><i class="dot" style="border:2px solid #e56b18;background:transparent"></i>archived geometry match (not flood confirmation)</span>';
     fit();
+    if (window.KAVACH_PUBLIC_SHOWCASE) {
+      $('hstat').textContent = 'Public map showcase · read-only geographic data';
+      $('showcasePanel').hidden = false;
+      $('routeSection').hidden = true;
+      $('opsSection').hidden = true;
+      $('reviewSection').hidden = true;
+      const metrics = [
+        ['OSM crossing features', G.crossings.length, 'Pilot inventory · not field verified'],
+        ['Pilot road links', G.edges.length, 'Installed Telangana graph'],
+        ['Mapped context features', F.features.length, 'Geographic reference features in the pack'],
+      ];
+      $('showcaseMetrics').replaceChildren(...metrics.map(([label, value, note]) => {
+        const item = document.createElement('div');
+        const strong = document.createElement('strong'); strong.textContent = Number(value).toLocaleString('en-IN');
+        const heading = document.createElement('b'); heading.textContent = label;
+        const detail = document.createElement('span'); detail.className = 'muted'; detail.textContent = note;
+        item.append(strong, heading, detail); return item;
+      }));
+      document.querySelectorAll('[data-showcase-state]').forEach(button => button.addEventListener('click', () => {
+        $('indiaState').value = button.dataset.showcaseState;
+        $('indiaState').dispatchEvent(new Event('change'));
+      }));
+      updateShowcaseCoverage();
+      draw();
+      window.addEventListener('resize', () => { fit(); draw(); drawIndia(); });
+      return;
+    }
     await refreshStatus(''); draw(); await refreshPanels(''); await refreshReview(); await refreshOperations();
     window.addEventListener('resize', () => { fit(); draw(); drawIndia(); });
   } catch (err) {
-    $('hstat').textContent = 'hub unreachable: ' + err.message;
+    if (err.status === 401 || err.status === 403) {
+      $('hubSecurity').open = true;
+      $('hstat').textContent = err.status === 401
+        ? 'Hub access token required · enter it below to load operational data'
+        : 'Hub access denied · check your hub access token';
+    } else {
+      $('hstat').textContent = 'hub unreachable: ' + err.message;
+    }
   }
 }
 

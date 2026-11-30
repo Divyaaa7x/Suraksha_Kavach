@@ -84,7 +84,14 @@ class ApiBodyLimitMiddleware:
 
 
 class HubTokenMiddleware:
-    """Protect the LAN API and dashboard with a deployment-provided bearer token."""
+    """Protect operational APIs while allowing public, read-only map resources."""
+
+    PUBLIC_MAP_PATHS = {
+        "/v1/assets",
+        "/v1/features",
+        "/v1/india-overview",
+        "/v1/offline-map",
+    }
 
     def __init__(self, app: Callable[..., Awaitable[None]], token: str):
         self.app = app
@@ -93,7 +100,8 @@ class HubTokenMiddleware:
     async def __call__(self, scope: dict[str, Any], receive: Callable[..., Awaitable[dict[str, Any]]],
                        send: Callable[..., Awaitable[None]]) -> None:
         path = scope.get("path", "")
-        if (scope["type"] != "http" or path == "/v1/health" or path == "/"
+        if (scope["type"] != "http" or path == "/v1/health"
+                or (scope.get("method") == "GET" and path in self.PUBLIC_MAP_PATHS) or path == "/"
                 or path.startswith("/static/")):
             await self.app(scope, receive, send)
             return
@@ -194,10 +202,12 @@ def offline_map_archive_path(metadata: dict, release_data: str | Path | None = N
         str(code).removeprefix("IN-").lower() for code in codes
     )
     filename = f"{slug}-map.mapdata"
-    if release_data:
-        regional = Path(release_data) / "maps" / filename
-        if regional.is_file():
-            return regional
+    release_root = Path(release_data) if release_data else Path(
+        os.environ.get("KAVACH_RELEASE_DATA_DIR", ROOT / "release-data")
+    )
+    regional = release_root / "maps" / filename
+    if regional.is_file():
+        return regional
     root = asset_root or ROOT / "android" / "app" / "src" / "main" / "assets"
     return root / "maps" / filename
 
@@ -231,8 +241,15 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
     app = FastAPI(title="SURAKSHA KAVACH local hub", version="0.2.0-prototype")
     app.state.hub = hub
     app.state.operations = operations
-    map_meta = Path(pack_dir) / "offline_map.json"
+    map_meta = offline_meta_path
     map_asset = offline_map_archive_path(offline_meta, os.environ.get("KAVACH_RELEASE_DATA_DIR"))
+    showcase_meta_path = ROOT / "data" / "showcase" / "offline_map.json"
+    if showcase_meta_path.is_file():
+        showcase_metadata = json.loads(showcase_meta_path.read_text(encoding="utf-8"))
+        showcase_asset = offline_map_archive_path(showcase_metadata, os.environ.get("KAVACH_RELEASE_DATA_DIR"))
+        if showcase_asset.is_file():
+            map_meta = showcase_meta_path
+            map_asset = showcase_asset
     map_cache = Path(os.environ.get("KAVACH_MAP_CACHE", Path(tempfile.gettempdir()) / "suraksha-kavach-map"))
     app.state.offline_map = OfflineMap(map_asset, map_meta, map_cache) if map_meta.is_file() and map_asset.is_file() else None
     app.add_middleware(GZipMiddleware, minimum_size=1024)

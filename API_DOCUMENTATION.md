@@ -1,6 +1,6 @@
 # Current Hub API
 
-FastAPI serves these routes from `server/kavach/api.py`. When `KAVACH_HUB_TOKEN` is configured, send `Authorization: Bearer <token>` to protected routes. Health and the dashboard shell are public. Auth is optional shared-token protection, not production user authentication. Most errors use existing prototype response shapes; consult generated `/docs` for request models.
+FastAPI serves these routes from `server/kavach/api.py`. When `KAVACH_HUB_TOKEN` is configured, health, the dashboard shell, and the static read-only geographic routes (`/v1/assets`, `/v1/features`, `/v1/india-overview`, `/v1/offline-map`) are public for the showcase. Operational state, events, routing, and mission APIs still require `Authorization: Bearer <token>`. Auth is shared-token protection, not production user authentication. Consult generated `/docs` for request models.
 
 | Method | Path | Current behavior |
 |---|---|---|
@@ -8,7 +8,7 @@ FastAPI serves these routes from `server/kavach/api.py`. When `KAVACH_HUB_TOKEN`
 | GET | `/v1/assets` | Current routing graph nodes, edges and crossing inventory. |
 | GET | `/v1/features` | Bundled map features when available. |
 | GET | `/v1/india-overview` | India state/UT reference boundary collection. |
-| GET | `/v1/offline-map` | Telangana local-map viewport data; bounded geographic extent and zoom. |
+| GET | `/v1/offline-map` | Installed OSM display-map viewport data for the regions in the active pack; bounded geographic extent and zoom. |
 | GET | `/v1/status` | Resolved crossing status, optionally with comma-separated demo scenario IDs. |
 | GET/POST | `/v1/events` | List events or submit one signed observation/approval event. |
 | POST | `/v1/approvals` | Submit a signed approval event. |

@@ -55,12 +55,24 @@ def test_configured_hub_token_protects_dashboard_and_api_but_allows_health(tmp_p
     token = "test-token-1234567890abcdef1234567890"
     client = TestClient(create_app(PACK, tmp_path / "secured.sqlite3", hub_token=token))
     assert client.get("/v1/health").json()["hub_auth_enabled"] is True
-    assert client.get("/v1/assets").status_code == 401
+    # Static, read-only geographic resources power the public map showcase.
+    assert client.get("/v1/assets").status_code == 200
+    assert client.get("/v1/features").status_code == 200
+    assert client.get("/v1/india-overview").status_code == 200
+    assert client.post("/v1/assets", json={}).status_code == 401
+    assert client.get("/v1/offline-map", params={
+        "west": 78, "south": 17, "east": 79, "north": 18, "zoom": 10,
+    }).status_code == 404  # no map pack in this fixture
+    # Operational and event data stay behind the bearer token.
+    assert client.get("/v1/status").status_code == 401
+    assert client.get("/v1/events").status_code == 401
+    assert client.post("/v1/events", json={}).status_code == 401
     assert client.get("/").status_code == 200
-    assert client.get("/v1/assets", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert client.get("/v1/status", headers={"Authorization": "Bearer wrong"}).status_code == 401
     response = client.get("/v1/assets", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 200
     assert response.json()["source_class"] == "SIMULATED"
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 200
 
 
 def test_configured_hub_token_rejects_short_secrets(tmp_path):
