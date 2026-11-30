@@ -59,6 +59,12 @@ python -m uvicorn kavach.api:create_app --factory --app-dir server --host 0.0.0.
 
 Open `http://127.0.0.1:8000/`. The default hub uses the OSM pack; the demo-pack build is for tests and explicit synthetic scenarios. For the demo pack, set `KAVACH_PACK_DIR=data/packs/kavach-demo-synthetic` before starting the hub. To protect a private-LAN demo, configure a random token before starting the server (PowerShell: `$env:KAVACH_HUB_TOKEN = [guid]::NewGuid().ToString('N')`). Tokens shorter than 32 UTF-8 bytes are rejected. Enter it in the dashboard's Hub connection security panel and Android Sync screen. Health remains public for diagnostics. Without a token, all data routes are unauthenticated. The sample command binds to all interfaces; do not expose it to the internet, and use TLS for remote access.
 
+**Privileged actions:** set `KAVACH_ACTOR_TOKENS=actor_id=token,...` to require each commander or supervisor to prove who they are; without it those actions work only from the hub machine.
+
+**Rainfall:** `/v1/weather` replays a saved Open-Meteo snapshot; set `KAVACH_WEATHER_LIVE=1` for live calls. It is modelled data, not an IMD warning.
+
+**On-device model:** on first launch the app downloads a signed report-category model from `ml/registry/` (override with `-PmodelRegistryUrl`). It is trained on synthetic data and only suggests a category. See `docs/RISK_AND_LIMITATIONS.md`.
+
 ## Website hosting (Cloudflare Pages)
 
 **Static dashboard preview:** [suraksha-kavach-prototype.pages.dev](https://suraksha-kavach-prototype.pages.dev). The page is uploaded on Cloudflare's free Pages tier; live coordinator data and actions are unavailable until the FastAPI API is hosted and connected.
