@@ -473,7 +473,7 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
         source = app.state.offline_map
         if source is None:
             raise HTTPException(404, "offline regional display map is not installed")
-        if west >= east or south >= north or east - west > 10.5 or north - south > 8.5:
+        if west >= east or south >= north or east - west > 10.5 or north - south > 11.0:
             raise HTTPException(422, "map viewport is outside the supported regional area")
         return JSONResponse(source.query(west, south, east, north, zoom))
 
