@@ -1,0 +1,178 @@
+{
+ "warning": "SYNTHETIC templated data. Validates the pipeline, not real-world accuracy.",
+ "dataset_fingerprint": "sha256:31832ef7f6f7f2d0be8dd4eaf21d7df7b6f054331be7b77aff7602183e43b174",
+ "rows": {
+  "train": 1337,
+  "val": 251,
+  "test": 544
+ },
+ "template_groups": {
+  "train": 160,
+  "val": 32,
+  "test": 64
+ },
+ "model": {
+  "C": 10.0,
+  "temperature": 0.5412,
+  "artifact_bytes": 699351
+ },
+ "test_split_seed_0": {
+  "macro_f1": 0.6953,
+  "accuracy": 0.7169,
+  "macro_f1_without_abstention": 0.6952,
+  "per_class": {
+   "MEDICAL_ACCESS": {
+    "precision": 0.707,
+    "recall": 0.879,
+    "f1": 0.784,
+    "support": 66
+   },
+   "ROAD_ACCESS_CLAIM": {
+    "precision": 0.82,
+    "recall": 0.961,
+    "f1": 0.885,
+    "support": 76
+   },
+   "STRANDED": {
+    "precision": 0.966,
+    "recall": 0.406,
+    "f1": 0.571,
+    "support": 69
+   },
+   "RAIN_EVENT": {
+    "precision": 0.772,
+    "recall": 0.638,
+    "f1": 0.698,
+    "support": 69
+   },
+   "RISING_WATER_REPORT": {
+    "precision": 0.695,
+    "recall": 0.943,
+    "f1": 0.8,
+    "support": 70
+   },
+   "SHELTER_REQUEST": {
+    "precision": 0.6,
+    "recall": 0.75,
+    "f1": 0.667,
+    "support": 64
+   },
+   "OTHER": {
+    "precision": 0.71,
+    "recall": 0.349,
+    "f1": 0.468,
+    "support": 63
+   },
+   "UNKNOWN": {
+    "precision": 0.63,
+    "recall": 0.761,
+    "f1": 0.689,
+    "support": 67
+   }
+  },
+  "per_language": {
+   "en": {
+    "n": 146,
+    "accuracy": 0.651,
+    "macro_f1": 0.543
+   },
+   "te": {
+    "n": 136,
+    "accuracy": 0.765,
+    "macro_f1": 0.744
+   },
+   "te_latn": {
+    "n": 127,
+    "accuracy": 0.661,
+    "macro_f1": 0.586
+   },
+   "mixed": {
+    "n": 135,
+    "accuracy": 0.793,
+    "macro_f1": 0.779
+   }
+  },
+  "negation": {
+   "n": 95,
+   "accuracy": 0.589
+  },
+  "uncertainty": {
+   "n": 32,
+   "accuracy": 1.0
+  },
+  "abstention": {
+   "threshold": 0.2,
+   "coverage": 0.994,
+   "accuracy_when_confident": 0.721
+  },
+  "calibration": {
+   "ece": 0.062,
+   "brier": 0.3809,
+   "reliability": [
+    {
+     "bin": "0.1-0.2",
+     "n": 3,
+     "accuracy": 0.0,
+     "confidence": 0.174
+    },
+    {
+     "bin": "0.2-0.3",
+     "n": 61,
+     "accuracy": 0.197,
+     "confidence": 0.252
+    },
+    {
+     "bin": "0.3-0.4",
+     "n": 73,
+     "accuracy": 0.37,
+     "confidence": 0.349
+    },
+    {
+     "bin": "0.4-0.5",
+     "n": 41,
+     "accuracy": 0.61,
+     "confidence": 0.445
+    },
+    {
+     "bin": "0.5-0.6",
+     "n": 34,
+     "accuracy": 0.735,
+     "confidence": 0.549
+    },
+    {
+     "bin": "0.6-0.7",
+     "n": 39,
+     "accuracy": 0.744,
+     "confidence": 0.653
+    },
+    {
+     "bin": "0.7-0.8",
+     "n": 39,
+     "accuracy": 0.795,
+     "confidence": 0.75
+    },
+    {
+     "bin": "0.8-0.9",
+     "n": 97,
+     "accuracy": 0.948,
+     "confidence": 0.852
+    },
+    {
+     "bin": "0.9-1.0",
+     "n": 157,
+     "accuracy": 0.949,
+     "confidence": 0.952
+    }
+   ]
+  }
+ },
+ "macro_f1_over_10_group_splits": {
+  "mean": 0.649,
+  "std": 0.0666,
+  "min": 0.5602,
+  "max": 0.7401
+ },
+ "reference_vs_training_label_mismatches_on_test": 0,
+ "fasttext": "NOT RUN: pip install fasttext failed to build (Microsoft Visual C++ 14.0 or greater is required); pip found no binary distribution of fasttext-wheel for Python 3.14",
+ "bert": "NOT TRAINED"
+}

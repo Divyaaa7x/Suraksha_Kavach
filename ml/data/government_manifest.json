@@ -1,0 +1,74 @@
+{
+ "schema": 1,
+ "files": [
+  {
+   "file": "imd_ind2025_rfp25.nc",
+   "title": "IMD Pune 0.25 degree daily gridded rainfall, 2025",
+   "source": "POST https://imdpune.gov.in/cmpg/Griddata/RF25.php (RF25=2025)",
+   "licence": "not stated on the download page; not redistributed",
+   "bytes": 25431832,
+   "sha256": "7d03cd397ebb1d7209ffae947d3965113643e1f30023cca657f0aa2c800af035",
+   "retrieved_at": "2026-11-30T17:24:17+00:00",
+   "quality": {
+    "checked": "file signature only",
+    "netcdf_classic": true
+   }
+  },
+  {
+   "file": "nwdp_rainfall_tel_hr_telangana_sw_2026_2030.csv",
+   "title": "NWDP Telangana SW hourly telemetry rainfall, 2026 onwards",
+   "source": "https://nwdp.nwic.gov.in/dataset/c41fc083-97c2-4aa2-b03d-4265bd245113/resource/afe7a84b-dc63-4172-8a7f-cadf49403b46/download/rainfall_tel_hr_telangana_sw_ts_2026_2030.csv",
+   "licence": "Other (Open), as listed by NWDP",
+   "bytes": 4786016,
+   "sha256": "a78a52bef43ef77c092a7e192d9fe2eaa645de987aa86a64d445dd24e0919831",
+   "retrieved_at": "2026-11-30T17:24:23+00:00",
+   "quality": {
+    "rows": 38028,
+    "value_column": "Telemetry Hourly Rainfall (mm)",
+    "stations": 38,
+    "pilot_rows": {
+     "KAMAREDDY": 2289,
+     "MEDAK": 2228
+    },
+    "pilot_stations": 2,
+    "first_time": "2026-01-01T06:00:00",
+    "last_time": "2026-11-29T20:00:00",
+    "timezone": "not declared in the file",
+    "duplicate_station_time_rows": 1823,
+    "missing_values": 0,
+    "min": -438.5,
+    "max": 525.0,
+    "negative_values": 6,
+    "values_over_100": 27551
+   }
+  },
+  {
+   "file": "nwdp_rwl_tel_hr_telangana_sw_godavari_2026_2030.csv",
+   "title": "NWDP Telangana SW hourly river water level, Godavari, 2026 onwards",
+   "source": "https://nwdp.nwic.gov.in/dataset/eff124ad-e099-4b7f-a19b-3a367cd76d2b/resource/102af52d-5654-4823-b4e6-99c96bec91d0/download/rwl_tel_hr_telangana_sw_006_2026_2030.csv",
+   "licence": "Other (Open), as listed by NWDP",
+   "bytes": 23155827,
+   "sha256": "3166392d21c04dddcdaa872e48c9a0f369f87a1cc4f60118629a186e76b827c4",
+   "retrieved_at": "2026-11-30T17:24:32+00:00",
+   "quality": {
+    "rows": 139856,
+    "value_column": "River Water Level Telemetry Hourly (meter)",
+    "stations": 25,
+    "pilot_rows": {
+     "KAMAREDDY": 12544,
+     "MEDAK": 526
+    },
+    "pilot_stations": 3,
+    "first_time": "2026-01-01T00:00:00",
+    "last_time": "2026-11-29T23:00:00",
+    "timezone": "not declared in the file",
+    "duplicate_station_time_rows": 10405,
+    "missing_values": 0,
+    "min": 0.003,
+    "max": 1018.124,
+    "negative_values": 0,
+    "values_over_100": 104487
+   }
+  }
+ ]
+}

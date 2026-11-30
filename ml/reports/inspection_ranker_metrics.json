@@ -1,0 +1,127 @@
+{
+ "warning": "SYNTHETIC closure scenarios on a real OSM graph. Not evidence of field performance.",
+ "dataset_fingerprint": "sha256:d24265150b745b367514f82ab2101330ad10e6ea78a476456cba6b485856e171",
+ "graph_version": "g-70b5344dbac5",
+ "seed": 20260,
+ "crossings": 96,
+ "crossings_with_single_closure_criticality": 4,
+ "crossings_that_are_ever_relevant": 15,
+ "settlements_isolated_with_everything_open": 8,
+ "families": {
+  "total": 500,
+  "train": 300,
+  "val": 100,
+  "test": 100,
+  "scenarios_per_family": 4
+ },
+ "scenarios": {
+  "total": 2000,
+  "with_any_access_loss": 1259,
+  "with_a_rankable_target": 1208,
+  "scored": {
+   "train": 725,
+   "val": 243,
+   "test": 240
+  }
+ },
+ "features": [
+  "structural_single",
+  "structural_cluster",
+  "is_ford",
+  "crossings_within_2km",
+  "settlements_within_3km",
+  "facility_km",
+  "depot_km",
+  "rain_estimate",
+  "citizen_report"
+ ],
+ "lightgbm": {
+  "version": "4.7.0",
+  "best_iteration": 24,
+  "artifact_bytes": 45445,
+  "gain": {
+   "structural_single": 49061.9,
+   "structural_cluster": 0.0,
+   "is_ford": 0.0,
+   "crossings_within_2km": 5192.2,
+   "settlements_within_3km": 4402.6,
+   "facility_km": 4463.4,
+   "depot_km": 1802.2,
+   "rain_estimate": 1598.8,
+   "citizen_report": 2018.7
+  }
+ },
+ "test": {
+  "random": {
+   "ndcg@5": 0.0385,
+   "ndcg@10": 0.0591,
+   "inspections_to_first": 33.8055,
+   "inspections_to_all": 53.6882,
+   "missed_share@10": 0.8868,
+   "scenario_found_none@10": 0.7944
+  },
+  "structural_baseline": {
+   "ndcg@5": 0.5917,
+   "ndcg@10": 0.5908,
+   "inspections_to_first": 7.125,
+   "inspections_to_all": 25.2333,
+   "missed_share@10": 0.2059,
+   "scenario_found_none@10": 0.0833
+  },
+  "nearest_first": {
+   "ndcg@5": 0.0302,
+   "ndcg@10": 0.0422,
+   "inspections_to_first": 42.6,
+   "inspections_to_all": 55.975,
+   "missed_share@10": 0.9089,
+   "scenario_found_none@10": 0.8458
+  },
+  "logistic_regression": {
+   "ndcg@5": 0.6284,
+   "ndcg@10": 0.6449,
+   "inspections_to_first": 3.5917,
+   "inspections_to_all": 14.4875,
+   "missed_share@10": 0.1688,
+   "scenario_found_none@10": 0.0542
+  },
+  "lightgbm": {
+   "ndcg@5": 0.6802,
+   "ndcg@10": 0.7354,
+   "inspections_to_first": 1.9292,
+   "inspections_to_all": 4.4708,
+   "missed_share@10": 0.0215,
+   "scenario_found_none@10": 0.0
+  },
+  "lightgbm_without_rain_or_reports": {
+   "ndcg@5": 0.6259,
+   "ndcg@10": 0.685,
+   "inspections_to_first": 2.3417,
+   "inspections_to_all": 4.3458,
+   "missed_share@10": 0.0131,
+   "scenario_found_none@10": 0.0
+  }
+ },
+ "paired_ndcg@10_difference": {
+  "lightgbm_minus_structural_baseline": {
+   "mean": 0.1446,
+   "ci95": [
+    0.1067,
+    0.1817
+   ]
+  },
+  "lightgbm_minus_logistic_regression": {
+   "mean": 0.0905,
+   "ci95": [
+    0.0602,
+    0.1207
+   ]
+  },
+  "lightgbm_minus_lightgbm_without_rain_or_reports": {
+   "mean": 0.0504,
+   "ci95": [
+    0.0179,
+    0.0829
+   ]
+  }
+ }
+}
