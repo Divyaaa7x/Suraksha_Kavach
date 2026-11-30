@@ -520,6 +520,9 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
     def batch(payload: list[dict]):
         return hub.sync_batch(payload)
 
+    from .weather import router as weather_router
+    app.include_router(weather_router)
+
     if STATIC.exists():
         app.mount("/static", StaticFiles(directory=STATIC), name="static")
 

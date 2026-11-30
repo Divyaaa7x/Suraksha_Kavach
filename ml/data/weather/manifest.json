@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "points": [
+    {
+      "point_id": "medak",
+      "lat": 18.046,
+      "lon": 78.263
+    },
+    {
+      "point_id": "ramayampet",
+      "lat": 18.112,
+      "lon": 78.432
+    },
+    {
+      "point_id": "yellareddy",
+      "lat": 18.189,
+      "lon": 78.021
+    },
+    {
+      "point_id": "kamareddy",
+      "lat": 18.32,
+      "lon": 78.337
+    },
+    {
+      "point_id": "banswada",
+      "lat": 18.383,
+      "lon": 77.88
+    }
+  ],
+  "files": [
+    {
+      "kind": "forecast",
+      "file": "openmeteo_forecast.json",
+      "source_url": "https://api.open-meteo.com/v1/forecast?latitude=18.046,18.112,18.189,18.32,18.383&longitude=78.263,78.432,78.021,78.337,77.88&hourly=precipitation,precipitation_probability&past_days=4&forecast_days=4&timezone=UTC",
+      "retrieved_at": "2026-11-30T17:30:28+00:00",
+      "sha256": "3dc4bfd1010fc548727458d2e642c7f2aff150d50d577408685984cc2eef6330",
+      "bytes": 26824,
+      "licence": "CC BY 4.0 - weather data by Open-Meteo.com (https://open-meteo.com/en/licence)"
+    },
+    {
+      "kind": "reanalysis",
+      "file": "openmeteo_archive.json",
+      "source_url": "https://archive-api.open-meteo.com/v1/archive?latitude=18.046,18.112,18.189,18.32,18.383&longitude=78.263,78.432,78.021,78.337,77.88&start_date=2026-11-15&end_date=2026-11-22&hourly=precipitation&timezone=UTC",
+      "retrieved_at": "2026-11-30T17:30:28+00:00",
+      "sha256": "cd6bddf0658496fcb0142bed3f2500900c106a2eca67960cadce6786fa676e34",
+      "bytes": 24433,
+      "licence": "CC BY 4.0 - weather data by Open-Meteo.com (https://open-meteo.com/en/licence)"
+    }
+  ]
+}
