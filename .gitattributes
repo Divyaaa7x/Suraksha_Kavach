@@ -7,3 +7,8 @@ android/app/src/main/assets/pack/** -text
 *.md text eol=lf
 *.xml text eol=lf
 *.toml text eol=lf
+# Signed and hash-pinned ML files: never convert line endings.
+ml/registry/** -text
+ml/data/weather/** -text
+ml/data/incident_text_synthetic.jsonl -text
+ml/artifacts/** -text
