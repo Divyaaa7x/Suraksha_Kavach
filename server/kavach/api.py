@@ -21,6 +21,7 @@ from .pack import demo_signing_key
 from .signing import sign_body
 from .offline_map import OfflineMap
 from .operations import OperationsStore, demo_warning_fixture
+from .citizen_requests import CitizenRequestConflict, CitizenRequestStore
 
 ROOT = Path(__file__).resolve().parents[2]
 # Default is the REAL OpenStreetMap pack (ODbL). Set KAVACH_PACK_DIR to use another pack.
@@ -84,7 +85,14 @@ class ApiBodyLimitMiddleware:
 
 
 class HubTokenMiddleware:
-    """Protect the LAN API and dashboard with a deployment-provided bearer token."""
+    """Protect operational APIs while allowing public, read-only map resources."""
+
+    PUBLIC_MAP_PATHS = {
+        "/v1/assets",
+        "/v1/features",
+        "/v1/india-overview",
+        "/v1/offline-map",
+    }
 
     def __init__(self, app: Callable[..., Awaitable[None]], token: str):
         self.app = app
@@ -93,7 +101,8 @@ class HubTokenMiddleware:
     async def __call__(self, scope: dict[str, Any], receive: Callable[..., Awaitable[dict[str, Any]]],
                        send: Callable[..., Awaitable[None]]) -> None:
         path = scope.get("path", "")
-        if (scope["type"] != "http" or path == "/v1/health" or path == "/"
+        if (scope["type"] != "http" or path == "/v1/health"
+                or (scope.get("method") == "GET" and path in self.PUBLIC_MAP_PATHS) or path == "/"
                 or path.startswith("/static/")):
             await self.app(scope, receive, send)
             return
@@ -151,6 +160,35 @@ class OpsMissionRequest(BaseModel):
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
 
+class CitizenLocationRequest(BaseModel):
+    lat: float = Field(ge=6.0, le=38.0, allow_inf_nan=False)
+    lon: float = Field(ge=68.0, le=98.0, allow_inf_nan=False)
+    source: str = Field(pattern="^(gps|map)$")
+    accuracy_m: float | None = Field(default=None, gt=0, le=10_000, allow_inf_nan=False)
+    captured_at: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class CitizenRequestCreate(BaseModel):
+    request_id: str = Field(min_length=1, max_length=64)
+    idempotency_key: str = Field(min_length=1, max_length=64)
+    category: str = Field(pattern="^(RESCUE|MEDICAL|EVACUATION|SUPPLIES|OTHER)$")
+    description: str = Field(min_length=1, max_length=500)
+    people_count: int = Field(ge=1, le=100)
+    location: CitizenLocationRequest
+    created_at: str = Field(min_length=1, max_length=64)
+
+
+class CitizenAssignRequest(BaseModel):
+    squad_id: str = Field(min_length=1, max_length=128)
+    priority: int = Field(ge=1, le=5)
+    idempotency_key: str = Field(min_length=1, max_length=64)
+
+
+class CitizenStatusRequest(BaseModel):
+    state: str = Field(pattern="^(IN_PROGRESS|RESOLVED)$")
+    idempotency_key: str = Field(min_length=1, max_length=64)
+
+
 class OpsCapImportRequest(BaseModel):
     xml: str = Field(min_length=1, max_length=450_000)
     source_url: str = Field(min_length=1, max_length=2048)
@@ -194,10 +232,12 @@ def offline_map_archive_path(metadata: dict, release_data: str | Path | None = N
         str(code).removeprefix("IN-").lower() for code in codes
     )
     filename = f"{slug}-map.mapdata"
-    if release_data:
-        regional = Path(release_data) / "maps" / filename
-        if regional.is_file():
-            return regional
+    release_root = Path(release_data) if release_data else Path(
+        os.environ.get("KAVACH_RELEASE_DATA_DIR", ROOT / "release-data")
+    )
+    regional = release_root / "maps" / filename
+    if regional.is_file():
+        return regional
     root = asset_root or ROOT / "android" / "app" / "src" / "main" / "assets"
     return root / "maps" / filename
 
@@ -226,13 +266,22 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
     hub = Hub(db_path, pack_dir, routes_db_path if expected_routes_hash else None,
               expected_routes_hash if routes_db_path and expected_routes_hash else None)
     operations = OperationsStore(db_path, hub.graph, demo_mode=demo_approvals_enabled)
+    citizen_requests = CitizenRequestStore(db_path)
     if demo_approvals_enabled:
         operations.seed_demo()
     app = FastAPI(title="SURAKSHA KAVACH local hub", version="0.2.0-prototype")
     app.state.hub = hub
     app.state.operations = operations
-    map_meta = Path(pack_dir) / "offline_map.json"
+    app.state.citizen_requests = citizen_requests
+    map_meta = offline_meta_path
     map_asset = offline_map_archive_path(offline_meta, os.environ.get("KAVACH_RELEASE_DATA_DIR"))
+    showcase_meta_path = ROOT / "data" / "showcase" / "offline_map.json"
+    if showcase_meta_path.is_file():
+        showcase_metadata = json.loads(showcase_meta_path.read_text(encoding="utf-8"))
+        showcase_asset = offline_map_archive_path(showcase_metadata, os.environ.get("KAVACH_RELEASE_DATA_DIR"))
+        if showcase_asset.is_file():
+            map_meta = showcase_meta_path
+            map_asset = showcase_asset
     map_cache = Path(os.environ.get("KAVACH_MAP_CACHE", Path(tempfile.gettempdir()) / "suraksha-kavach-map"))
     app.state.offline_map = OfflineMap(map_asset, map_meta, map_cache) if map_meta.is_file() and map_asset.is_file() else None
     app.add_middleware(GZipMiddleware, minimum_size=1024)
@@ -254,6 +303,78 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+
+    @app.post("/v1/citizen/requests")
+    def create_citizen_request(req: CitizenRequestCreate):
+        try:
+            request, created = citizen_requests.create(req.model_dump())
+        except CitizenRequestConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"status": "accepted" if created else "duplicate", "request": request}
+
+    @app.get("/v1/citizen/requests/{request_id}")
+    def citizen_request_status(request_id: str):
+        request = citizen_requests.citizen_status(request_id)
+        if request is None:
+            raise HTTPException(404, "citizen request not found")
+        return request
+
+    @app.get("/v1/ops/citizen-requests")
+    def ops_citizen_requests(limit: int = Query(default=200, ge=1, le=500)):
+        return citizen_requests.list(limit)
+
+    @app.get("/v1/ops/citizen-requests/assigned")
+    def ops_assigned_citizen_requests(limit: int = Query(default=200, ge=1, le=500)):
+        if not operations.demo_mode:
+            raise HTTPException(403, "responder sync is prototype-only until responder roles are provisioned")
+        responder = operations.db.execute(
+            "SELECT squad_id FROM responders WHERE responder_id='demo-responder-01' AND active=1"
+        ).fetchone()
+        if responder is None:
+            raise HTTPException(403, "fixed demo responder is not enrolled")
+        return citizen_requests.list_assigned_to_squad(responder["squad_id"], limit)
+
+    @app.post("/v1/ops/citizen-requests/{request_id}/assign")
+    def ops_assign_citizen_request(request_id: str, req: CitizenAssignRequest):
+        if not operations.demo_mode:
+            raise HTTPException(403, "assignment is prototype-only until dispatcher roles are provisioned")
+        if not operations.db.execute("SELECT 1 FROM squads WHERE squad_id=? AND active=1", (req.squad_id,)).fetchone():
+            raise HTTPException(422, "choose an active response squad")
+        try:
+            request = citizen_requests.assign(request_id, req.squad_id, req.priority, req.idempotency_key)
+        except CitizenRequestConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if request is None:
+            raise HTTPException(404, "citizen request not found")
+        return request
+
+    @app.post("/v1/ops/citizen-requests/{request_id}/status")
+    def ops_citizen_request_status(request_id: str, req: CitizenStatusRequest):
+        if not operations.demo_mode:
+            raise HTTPException(403, "responder status is prototype-only until responder roles are provisioned")
+        existing = citizen_requests.get(request_id)
+        if existing is None:
+            raise HTTPException(404, "citizen request not found")
+        if existing["state"] not in {"ASSIGNED", "IN_PROGRESS"}:
+            raise HTTPException(409, "request must be assigned before responder progress can be recorded")
+        if not operations.db.execute(
+            "SELECT 1 FROM responders WHERE responder_id='demo-responder-01' AND squad_id=? AND active=1",
+            (existing["assigned_squad_id"],),
+        ).fetchone():
+            raise HTTPException(403, "demo responder is not assigned to this request's squad")
+        try:
+            request = citizen_requests.transition(request_id, req.state, req.idempotency_key)
+        except CitizenRequestConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if request is None:
+            raise HTTPException(404, "citizen request not found")
+        return request
 
     @app.get("/v1/ops/warnings")
     def ops_warnings():
@@ -456,7 +577,7 @@ def create_app(pack_dir: Path = PACK_DIR, db_path: Path = DB_PATH,
         source = app.state.offline_map
         if source is None:
             raise HTTPException(404, "offline regional display map is not installed")
-        if west >= east or south >= north or east - west > 10.5 or north - south > 8.5:
+        if west >= east or south >= north or east - west > 10.5 or north - south > 11.0:
             raise HTTPException(422, "map viewport is outside the supported regional area")
         return JSONResponse(source.query(west, south, east, north, zoom))
 

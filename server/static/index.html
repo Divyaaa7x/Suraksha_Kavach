@@ -68,26 +68,132 @@
   .ops-actions { display:flex; gap:8px; flex-wrap:wrap; }
   .ops-actions button { width:auto; }
   .inline-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:0 10px; }
+  #showcaseMetrics { grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr)); gap:10px; }
+  #showcaseMetrics > div { display:grid; align-content:start; gap:4px; min-width:0; padding:12px; border:1px solid var(--line); background:var(--card); }
+  #showcaseMetrics strong { display:block; font-size:22px; line-height:1.1; font-variant-numeric:tabular-nums; }
+  #showcaseMetrics b { display:block; line-height:1.3; overflow-wrap:anywhere; }
+  #showcaseMetrics .muted { display:block; line-height:1.4; }
   .ops-state { font-weight:700; letter-spacing:.02em; }
   button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline:3px solid #087e68; outline-offset:2px; }
   @media (prefers-reduced-motion: reduce) { .map-controls button { transition:none; } }
 </style>
+<style>
+  :root {
+    color-scheme: light;
+    --bg:#f7f7f8; --fg:#0d0d0d; --muted:#4d4d4d; --card:#fff; --line:#e3e3e3;
+    --accent:#6c35f5; --accent-dark:#581ccb; --lift:#ede7fe; --focus:rgba(108,53,245,.38);
+    --ok:#0b7d55; --warn:#9a5900; --bad:#b3261e; --unk:#6b4fbb; --dis:#8a2be2; --pred:#0b6e99; --stale:#5b6470;
+    --radius:2px; --content:1440px; --ease:cubic-bezier(.16,1,.3,1);
+  }
+  @media (prefers-color-scheme:dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme:dark; --bg:#121214; --fg:#f5f5f7; --muted:#aaa8b1; --card:#1b1a1f; --line:#39373f;
+      --lift:#2b233a; --focus:rgba(159,124,255,.48); --ok:#52c995; --warn:#f1b65d; --bad:#ff8178;
+      --unk:#bd9dff; --dis:#d59cff; --pred:#63c7ea; --stale:#aaa8b1;
+    }
+    :root:not([data-theme="light"]) .banner { background:var(--card); color:var(--muted); border-color:var(--line); border-left-color:var(--accent); }
+  }
+  * { box-sizing:border-box; }
+  html { scroll-behavior:smooth; scroll-padding-top:24px; }
+  body { background:var(--bg); color:var(--fg); font:400 15px/1.5 PPNeueMontreal,"PPNeueMontreal Fallback",sans-serif; }
+  header { position:relative; z-index:2; display:flex; align-items:center; justify-content:space-between; gap:24px; padding:14px max(32px,calc((100vw - var(--content))/2)); background:var(--card); border-bottom:1px solid var(--line); }
+  .brand { display:flex; align-items:center; gap:12px; min-width:0; }
+  .brand-mark { display:grid; place-items:center; flex:none; width:34px; height:34px; background:var(--accent); color:#fff; font-size:12px; font-weight:700; letter-spacing:-.04em; }
+  h1 { font-size:16px; line-height:1.2; font-weight:600; letter-spacing:-.02em; }
+  #hstat { display:block; margin-top:4px; font:400 12px/1.4 PPNeueMontreal,"PPNeueMontreal Fallback",sans-serif; }
+  .top-nav { display:flex; align-items:center; gap:4px; }
+  .top-nav a { padding:8px 10px; color:var(--muted); font-size:13px; text-decoration:none; transition:color .15s var(--ease),background .15s var(--ease); }
+  .top-nav a:hover,.top-nav a:focus-visible { color:var(--accent-dark); background:var(--lift); }
+  .page-intro { max-width:var(--content); margin:0 auto; padding:28px 32px 12px; }
+  .eyebrow { margin:0 0 6px; color:var(--accent-dark); font-size:11px; font-weight:600; letter-spacing:.09em; text-transform:uppercase; }
+  .page-intro h2 { margin:0; font-size:clamp(27px,3vw,38px); font-weight:500; line-height:1.1; letter-spacing:-.035em; }
+  .page-intro p:last-child { max-width:680px; margin:9px 0 0; color:var(--muted); font-size:14px; }
+  .banner { max-width:calc(var(--content) - 64px); margin:0 auto 12px; padding:9px 12px; border:1px solid var(--line); border-left:2px solid var(--accent); background:var(--card); color:var(--muted); font-size:12px; }
+  details.card { max-width:calc(var(--content) - 64px); margin:0 auto 12px !important; }
+  details > summary { cursor:pointer; font-size:13px; font-weight:500; }
+  main { max-width:var(--content); margin:0 auto; padding:12px 32px 24px; grid-template-columns:minmax(0,1.65fr) minmax(320px,.85fr); align-items:start; gap:16px; }
+  main > section { min-width:0; }
+  .card,.india-overview { border:1px solid var(--line); border-radius:var(--radius); background:var(--card); box-shadow:0 0 0 1px rgba(13,13,13,.012) inset; }
+  .card { padding:18px; }
+  .india-overview { max-width:calc(var(--content) - 64px); margin:0 auto 4px; }
+  .india-overview > summary { padding:13px 16px; }
+  .overview-content { margin:0 8px 8px; }
+  h2 { margin:0 0 12px; font-size:17px; font-weight:550; letter-spacing:-.018em; }
+  h3 { letter-spacing:-.01em; }
+  canvas#india { border-radius:var(--radius); }
+  canvas#map { height:clamp(380px,65vh,700px); border:1px solid var(--line); border-radius:var(--radius); background:#f1f0ee; }
+  .map-controls { top:12px; right:12px; gap:4px; }
+  .map-controls button { min-height:40px; border-radius:var(--radius); box-shadow:0 0 0 1px rgba(13,13,13,.12) inset; transition:transform .15s var(--ease),background-color .15s var(--ease); }
+  .map-place-card { border-radius:var(--radius); box-shadow:0 0 0 1px rgba(13,13,13,.14) inset; }
+  .map-search-results,.ops-item { border-radius:var(--radius); }
+  .map-scope { margin-top:8px; }
+  .attrib { border-radius:var(--radius); }
+  label { margin-top:12px; color:var(--muted); font-size:12px; font-weight:500; }
+  select,input,textarea,button { min-height:38px; border:1px solid var(--line); border-radius:var(--radius); background:var(--card); color:var(--fg); font:inherit; }
+  select,input,textarea { padding:9px 10px; }
+  input::placeholder,textarea::placeholder { color:var(--muted); opacity:.72; }
+  button { padding:8px 12px; background:var(--fg); color:var(--card); font-size:13px; font-weight:550; transition:background-color .15s var(--ease),color .15s var(--ease),border-color .15s var(--ease),transform .15s var(--ease); }
+  button:hover { background:var(--accent-dark); color:#fff; }
+  button:active { transform:translateY(1px); }
+  button:disabled { cursor:not-allowed; opacity:.55; }
+  .map-controls button,.map-place-card button,.map-search-results button,.review-actions button,.ops-actions button { width:auto; }
+  .map-controls button { background:var(--card); color:var(--fg); }
+  .map-controls button:hover,.map-place-card button:hover { background:var(--lift); color:var(--accent-dark); }
+  .review-actions button,.ops-actions button { min-height:34px; }
+  .ops-grid { gap:18px; }
+  .ops-item { padding:12px; }
+  .ops-list { gap:8px; }
+  .badge { border-radius:var(--radius); }
+  pre { border:1px solid var(--line); border-radius:var(--radius); padding:12px; }
+  table { font-size:12px; }
+  td,th { padding:9px 8px; }
+  th { color:var(--muted); font-weight:500; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .muted { color:var(--muted); }
+  body > section.card { max-width:calc(var(--content) - 64px); margin:0 auto 16px !important; }
+  body > section.card:last-of-type { margin-bottom:32px !important; }
+  @media (max-width:800px) {
+    header { padding:12px 18px; align-items:flex-start; flex-wrap:wrap; gap:10px; }
+    .top-nav { width:100%; overflow-x:auto; }
+    .top-nav a { flex:none; padding:7px 9px; }
+    .page-intro { padding:23px 18px 10px; }
+    .banner,details.card,.india-overview,body > section.card { max-width:none; margin-left:12px !important; margin-right:12px !important; }
+    main { padding:10px 12px 18px; grid-template-columns:minmax(0,1fr); }
+    main > section { min-width:0; }
+    .card { padding:14px; }
+    canvas#map { height:clamp(340px,58vh,620px); }
+  }
+  @media (max-width:420px) {
+    .page-intro h2 { font-size:29px; }
+    .india-overview > summary > .muted { font-size:11px; white-space:nowrap; }
+    .ops-grid { grid-template-columns:minmax(0,1fr); }
+    .inline-fields { grid-template-columns:minmax(0,1fr); }
+    .review-actions { display:grid; grid-template-columns:1fr; }
+    .review-actions button,.ops-actions button { width:100%; }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    html { scroll-behavior:auto; }
+    *,*::before,*::after { transition-duration:.01ms !important; animation-duration:.01ms !important; animation-iteration-count:1 !important; }
+  }
+</style>
 </head>
 <body>
 <header>
-  <h1>SURAKSHA KAVACH · Command Hub <span class="muted" id="hstat">connecting…</span></h1>
+  <div class="brand"><span class="brand-mark" aria-hidden="true">SK</span><div><h1>SURAKSHA KAVACH <span style="font-weight:400;color:var(--muted)">· Command Hub</span></h1><span class="muted" id="hstat" role="status" aria-live="polite">connecting…</span></div></div>
+  <nav class="top-nav" aria-label="Dashboard sections"><a href="#mapSection">Map</a><a href="#routeSection">Routes</a><a href="#opsTitle">Field operations</a></nav>
 </header>
 <script>
   const KAVACH_HUB_TOKEN = sessionStorage.getItem('kavachHubToken') || '';
   window.KAVACH_SET_HUB_TOKEN = (token) => { sessionStorage.setItem('kavachHubToken', token.trim()); location.reload(); };
 </script>
 <div class="banner">Decision support only · OSM data is not a field inspection · crossings remain unknown until verified</div>
-<details class="card" style="margin:10px 12px 0">
+<section class="page-intro" aria-labelledby="pageTitle"><p class="eyebrow">Regional operations · Telangana</p><h2 id="pageTitle">Field intelligence, at a glance.</h2><p>Review mapped crossings, compare route candidates, and coordinate field inspections from one workspace.</p></section>
+<details id="hubSecurity" class="card" style="margin:10px 12px 0">
   <summary>Hub connection security</summary>
   <label for="hubToken">Hub access token</label>
   <input id="hubToken" type="password" autocomplete="off" placeholder="Only required when hub token auth is enabled">
   <button id="saveHubToken" type="button">Save for this tab</button>
-  <p class="muted">Use HTTPS for remote access. A token over plain HTTP protects against casual access, not network interception.</p>
+  <p class="muted">The hub token protects operational data. Enter the token supplied by your hub administrator; it stays in this tab only. Use HTTPS for remote access.</p>
 </details>
 <details id="indiaPanel" class="india-overview">
   <summary><span>India overview</span><span class="muted" id="indiaSelection">Telangana selected</span></summary>
@@ -99,7 +205,7 @@
   </section>
 </details>
 <main>
-  <section class="card">
+  <section class="card" id="mapSection">
     <h2 id="mapHeading">Telangana · offline map</h2>
     <div id="mapwrap">
       <canvas id="map" tabindex="0" role="application" aria-label="Interactive regional road map" aria-describedby="mapHelp mapScaleText"></canvas>
@@ -127,7 +233,19 @@
     <p class="muted" id="gver"></p>
   </section>
 
-  <section>
+  <section class="card" id="showcasePanel" aria-labelledby="showcaseTitle" hidden>
+    <h2 id="showcaseTitle">Map data snapshot</h2>
+    <div class="ops-actions" role="group" aria-label="Showcase map region">
+      <button type="button" data-showcase-state="IN-TG">Telangana</button>
+      <button type="button" data-showcase-state="IN-AP">Andhra Pradesh</button>
+    </div>
+    <div class="inline-fields" id="showcaseMetrics" aria-live="polite"></div>
+    <p class="muted" id="showcaseMapResults" aria-live="polite">Loading map details for this view…</p>
+    <p class="muted" id="showcaseCoverage"></p>
+    <p class="muted">OpenStreetMap features are geographic reference data. Crossing tags do not confirm field conditions; no live incident or inspection results are shown in this public view.</p>
+  </section>
+
+  <section id="routeSection">
     <div class="card">
       <h2>Compare routes</h2>
       <label id="routeModeWrap" hidden>Network
@@ -178,7 +296,7 @@
     </div>
   </section>
 </main>
-<section class="card" style="margin:0 12px 12px" aria-labelledby="opsTitle">
+  <section id="opsSection" class="card" style="margin:0 12px 12px" aria-labelledby="opsTitle">
   <h2 id="opsTitle">Warning replay · field missions</h2>
   <p class="muted">Archived or simulated data only. Warning exposure is geographic screening, not proof of flooding or a bridge closure. Confirm conditions in the field.</p>
   <div class="ops-grid">
@@ -210,6 +328,10 @@
       <div id="missionCreateStatus" class="muted" role="status" aria-live="polite"></div>
     </div>
   </div>
+  <h2 style="margin-top:14px">Citizen assistance requests</h2>
+  <p class="muted">Authenticated prototype queue. Citizen details are shown only in the protected operations view; assignment uses synthetic demo roles.</p>
+  <button id="refreshCitizenRequests" type="button">Refresh citizen queue</button>
+  <div id="citizenRequests" class="ops-list" aria-live="polite">Loading citizen requests…</div>
   <h2 style="margin-top:14px">Mission and inspection queue</h2>
   <div id="opsMissions" class="ops-list" aria-live="polite">Loading missions…</div>
   <h2 style="margin-top:14px">Supervisor · submitted inspections</h2>
@@ -217,7 +339,7 @@
   <div id="opsObservations" class="ops-list" aria-live="polite">Loading submitted inspections…</div>
   <div id="opsActionStatus" class="muted" role="status" aria-live="polite"></div>
 </section>
-<section class="card" style="margin:0 12px 12px">
+<section id="reviewSection" class="card" style="margin:0 12px 12px">
   <h2>Coordinator · field report review</h2>
   <p class="muted">Reports are claims. Review evidence and policy, then record a separate human decision. The optional approval control uses a public synthetic demo key; it is not authentication and is unsuitable for real operations.</p>
   <label>Decision rationale <input id="approvalReason" maxlength="512" placeholder="Required: record the basis for this demo decision"></label>
@@ -241,7 +363,11 @@ async function j(url, opts) {
   const headers = new Headers(opts?.headers || {});
   if (KAVACH_HUB_TOKEN) headers.set('Authorization', `Bearer ${KAVACH_HUB_TOKEN}`);
   const r = await fetch(url, {...opts, headers});
-  if (!r.ok) throw new Error(url + ' ' + r.status);
+  if (!r.ok) {
+    const error = new Error(url + ' ' + r.status);
+    error.status = r.status;
+    throw error;
+  }
   return r.json();
 }
 
@@ -293,7 +419,7 @@ function moveCamera(next) {
     const t = Math.min(1, (now - began) / duration), eased = 1 - (1 - t) ** 3;
     view = {k:start.k + (next.k-start.k)*eased, x:start.x + (next.x-start.x)*eased, y:start.y + (next.y-start.y)*eased};
     draw();
-    if (t < 1) cameraFrame = requestAnimationFrame(tick); else { cameraFrame = 0; view = next; }
+    if (t < 1) cameraFrame = requestAnimationFrame(tick); else { cameraFrame = 0; view = next; scheduleOfflineMap(); }
   };
   cameraFrame = requestAnimationFrame(tick);
 }
@@ -395,7 +521,20 @@ function draw() {
   ctx.clearRect(0, 0, w, h);
   ctx.save();
   ctx.translate(view.x, view.y); ctx.scale(view.k, view.k);
-  if (offlineMap && selectedState === 'IN-TG') {
+  const selectedArea = INDIA?.features.find(area => area.code === selectedState);
+  if (selectedArea) {
+    ctx.beginPath();
+    for (const ring of selectedArea.rings || []) {
+      ring.forEach(([lon, lat], index) => {
+        const [x, y] = toXY(lat, lon);
+        if (index) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+      });
+      ctx.closePath();
+    }
+    ctx.fillStyle = '#edf2ed'; ctx.fill('evenodd');
+    ctx.strokeStyle = '#87988e'; ctx.lineWidth = 1.6 / view.k; ctx.stroke();
+  }
+  if (offlineMap && (G?.offline_map_regions || []).includes(selectedState)) {
     for (const [kind,path] of Object.entries(offlinePaths?.water || {})) {
       ctx.strokeStyle=WATER[kind]||'#8fc6df';ctx.lineWidth=(kind==='river'?3:1.5)/view.k;ctx.stroke(path);
     }
@@ -409,18 +548,17 @@ function draw() {
   if (exposurePath) {
     ctx.save();ctx.fillStyle='#e56b18';ctx.globalAlpha=.12;ctx.fill(exposurePath,'evenodd');ctx.globalAlpha=.75;ctx.strokeStyle='#c85200';ctx.lineWidth=1.5/view.k;ctx.setLineDash([5/view.k,3/view.k]);ctx.stroke(exposurePath);ctx.setLineDash([]);ctx.restore();
   }
-  // Water first, under the roads.
-  for (const [kind, path] of Object.entries(featurePaths)) {
-    ctx.strokeStyle = WATER[kind] || '#4a90c2';
-    ctx.lineWidth = (kind === 'river' ? 3 : 1.5) / view.k;
-    ctx.stroke(path);
+  // Pilot network overlays belong to the installed Telangana region only.
+  if (selectedState === 'IN-TG') {
+    for (const [kind, path] of Object.entries(featurePaths)) {
+      ctx.strokeStyle = WATER[kind] || '#4a90c2';
+      ctx.lineWidth = (kind === 'river' ? 3 : 1.5) / view.k;
+      ctx.stroke(path);
+    }
+    ctx.strokeStyle = '#8a929c'; ctx.lineWidth = 1 / view.k; ctx.stroke(roadPath);
   }
-  // Ordinary roads.
-  ctx.strokeStyle = '#8a929c';
-  ctx.lineWidth = 1 / view.k;
-  ctx.stroke(roadPath);
   // Crossings, coloured by status.
-  for (const e of (view.k > 650 ? crossEdges : [])) {
+  for (const e of (selectedState === 'IN-TG' && view.k > 650 ? crossEdges : [])) {
     const a = G.nodeXY[e.u], b = G.nodeXY[e.v];
     const st = (ST[e.crossing_id] || {}).status || 'UNKNOWN';
     ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
@@ -434,7 +572,7 @@ function draw() {
     }
   }
   // Settlements and facilities.
-  for (const n of (view.k > 650 ? G.nodes : [])) {
+  for (const n of (selectedState === 'IN-TG' && view.k > 650 ? G.nodes : [])) {
     if (n.kind === 'junction') continue;
     const [x,y] = G.nodeXY[n.node_id];
     if (n.kind === 'facility') {
@@ -538,9 +676,25 @@ function setIndiaOverview(data) {
   $('indiaState').addEventListener('change', () => {
     selectedState = $('indiaState').value;
     updateRegionLabels();
+    updateShowcaseCoverage();
     bounds=stateBounds(); fit(); drawIndia(); draw();
   });
   drawIndia();
+}
+
+function updateShowcaseCoverage() {
+  if (!window.KAVACH_PUBLIC_SHOWCASE || !G) return;
+  const region = INDIA?.features.find(area => area.code === selectedState)?.name || selectedState;
+  const installed = (G.offline_map_regions || []).includes(selectedState);
+  $('showcaseCoverage').textContent = installed
+    ? `${region}: detailed offline OpenStreetMap road, waterway, and place data is installed. Crossing features are unverified map tags.`
+    : `${region}: the map shows a public reference boundary only. Detailed offline road and place coverage is not installed for this state.`;
+  $('mapSource').textContent = installed
+    ? 'OpenStreetMap · detailed regional offline map'
+    : 'Natural Earth reference boundary · detailed offline map not installed';
+  $('showcaseMapResults').textContent = installed
+    ? 'Loading roads and places in the visible map area…'
+    : 'No detailed road or place results are available for this state yet.';
 }
 
 function nearestCrossing(px, py) {
@@ -686,7 +840,7 @@ async function loadOfflineMap(){
   const west=Math.max(74,Math.min(...corners.map(p=>p[0]))),east=Math.min(86,Math.max(...corners.map(p=>p[0]))),south=Math.max(7,Math.min(...corners.map(p=>p[1]))),north=Math.min(24,Math.max(...corners.map(p=>p[1])));
   if(east<=west||north<=south)return;
   const zoom=Math.max(6,Math.min(16,Math.round(6+Math.log2(Math.max(view.k,1)/180)))),seq=++mapRequest;
-  try{const q=new URLSearchParams({west,south,east,north,zoom});const data=await j('/v1/offline-map?'+q);if(seq===mapRequest){offlinePaths=buildOfflinePaths(data);offlineMap=data;$('mapSource').textContent=offlineMap.source+' · '+(INDIA.features.find(a=>a.code===selectedState)?.name||'regional')+' offline map';draw();}}
+  try{const q=new URLSearchParams({west,south,east,north,zoom});const data=await j('/v1/offline-map?'+q);if(seq===mapRequest){offlinePaths=buildOfflinePaths(data);offlineMap=data;$('mapSource').textContent=offlineMap.source+' · '+(INDIA.features.find(a=>a.code===selectedState)?.name||'regional')+' offline map';if(window.KAVACH_PUBLIC_SHOWCASE){$('showcaseMapResults').textContent=`Visible map results · ${data.roads.length.toLocaleString('en-IN')} road shapes · ${data.places.length.toLocaleString('en-IN')} places · ${data.waterways.length.toLocaleString('en-IN')} waterways. Counts depend on the current view and zoom.`;}draw();}}
   catch(err){if(seq===mapRequest){$('mapSource').textContent='Offline regional map unavailable: '+err.message;draw();}}
 }
 
@@ -731,11 +885,69 @@ async function refreshOperations() {
     if (crossings.some(c => c.crossing_id === currentCrossing)) $('missionCrossing').value = currentCrossing;
     $('opsWarningStatus').textContent = `${warnings.length} warning record(s) · ${squads.length} squad(s) · ${missions.length} mission(s). Archived warnings are historical, not live.`;
     renderMissions(missions);
+    await refreshCitizenRequests();
     await refreshOperationsObservations();
   } catch (err) {
     $('opsWarningStatus').textContent = `Operational workflow unavailable: ${err.message}`;
     $('opsMissions').textContent = 'Could not load operational records. Check the local hub connection and refresh.';
   }
+}
+
+async function refreshCitizenRequests() {
+  const list = $('citizenRequests');
+  if (!list) return;
+  list.textContent = 'Loading citizen requests…';
+  try {
+    const requests = await j('/v1/ops/citizen-requests');
+    if (!Array.isArray(requests)) throw new Error('hub returned an invalid citizen request list');
+    if (!requests.length) { list.textContent = 'No citizen requests have been received.'; return; }
+    list.replaceChildren(...requests.map(request => {
+      const card = document.createElement('article'); card.className = 'ops-item';
+      const title = document.createElement('h3');
+      title.textContent = `${request.category || 'Assistance'} · ${request.state || 'UNKNOWN'}`;
+      const summary = document.createElement('p');
+      summary.textContent = `${request.people_count || 1} person(s) · ${request.request_id} · created ${request.created_at || 'time unavailable'}`;
+      const description = document.createElement('p'); description.className = 'muted';
+      description.textContent = request.description || 'No additional details provided.';
+      const location = document.createElement('p'); location.className = 'muted';
+      const point = request.location || {};
+      location.textContent = Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lon))
+        ? `Incident location ${Number(point.lat).toFixed(5)}, ${Number(point.lon).toFixed(5)} · ${point.source || 'source unavailable'}`
+        : 'Incident location unavailable';
+      card.append(title, summary, description, location);
+      if (request.state === 'ASSIGNED') {
+        const assignment = document.createElement('p'); assignment.className = 'muted';
+        assignment.textContent = `Assigned to ${request.assigned_squad_id || 'squad unavailable'} · priority ${request.priority ?? 'normal'}`;
+        card.append(assignment);
+      } else if (request.state === 'RECEIVED') {
+        const fields = document.createElement('div'); fields.className = 'inline-fields';
+        const squad = document.createElement('select'); squad.setAttribute('aria-label', 'Assign citizen request to squad');
+        for (const option of $('missionSquad').options) if (option.value) squad.add(new Option(option.textContent, option.value));
+        const priority = document.createElement('select'); priority.setAttribute('aria-label', 'Citizen request priority');
+        [['5','High'],['3','Normal'],['1','Low']].forEach(([value,label]) => priority.add(new Option(label,value)));
+        const assign = document.createElement('button'); assign.type = 'button'; assign.textContent = 'Assign responder squad';
+        assign.addEventListener('click', async () => {
+          if (!squad.value) { $('opsActionStatus').textContent = 'Choose an active squad before assignment.'; return; }
+          const keyName = `sk-citizen-assign:${request.request_id}`;
+          let idempotencyKey;
+          try { idempotencyKey = sessionStorage.getItem(keyName) || crypto.randomUUID(); sessionStorage.setItem(keyName, idempotencyKey); }
+          catch { idempotencyKey = crypto.randomUUID(); }
+          assign.disabled = true; $('opsActionStatus').textContent = 'Assigning citizen request…';
+          try {
+            await j(`/v1/ops/citizen-requests/${encodeURIComponent(request.request_id)}/assign`, {
+              method:'POST', headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({squad_id:squad.value,priority:Number(priority.value),idempotency_key:idempotencyKey})
+            });
+            try { sessionStorage.removeItem(keyName); } catch {}
+            $('opsActionStatus').textContent = 'Assignment saved. This is a prototype acknowledgement, not proof a responder saw it.';
+            await refreshCitizenRequests();
+          } catch (err) { assign.disabled = false; $('opsActionStatus').textContent = `Assignment failed: ${err.message}`; }
+        });
+        fields.append(squad, priority, assign); card.append(fields);
+      }
+      return card;
+    }));
+  } catch (err) { list.textContent = `Citizen request queue unavailable: ${err.message}`; }
 }
 
 async function refreshOperationsObservations() {
@@ -919,6 +1131,7 @@ async function recordDemoApproval(assetId, approvedStatus) {
 async function init() {
   try {
     const h = await j('/v1/health');
+    window.KAVACH_PUBLIC_SHOWCASE = Boolean(h.hub_auth_enabled && !KAVACH_HUB_TOKEN);
     $('hstat').textContent = `pack ${h.pack_version} · offline · graph ${h.graph_version}`;
     window.DEMO_APPROVALS_ENABLED = Boolean(h.demo_approvals_enabled);
     $('gver').textContent = `Pack created ${h.pack_created_at}. ${h.source_class_note}`;
@@ -949,10 +1162,44 @@ async function init() {
     $('legend').innerHTML = Object.keys(COLORS).map(k => `<span><i class="dot" style="background:${COLORS[k]}"></i>${k}</span>`).join('')+
       '<span><i class="route-key"></i>candidate route</span><span><i class="dot" style="border:2px solid #e56b18;background:transparent"></i>archived geometry match (not flood confirmation)</span>';
     fit();
+    if (window.KAVACH_PUBLIC_SHOWCASE) {
+      $('hstat').textContent = 'Public map showcase · read-only geographic data';
+      $('showcasePanel').hidden = false;
+      $('routeSection').hidden = true;
+      $('opsSection').hidden = true;
+      $('reviewSection').hidden = true;
+      const metrics = [
+        ['OSM crossing features', G.crossings.length, 'Pilot inventory · not field verified'],
+        ['Pilot road links', G.edges.length, 'Installed Telangana graph'],
+        ['Mapped context features', F.features.length, 'Geographic reference features in the pack'],
+      ];
+      $('showcaseMetrics').replaceChildren(...metrics.map(([label, value, note]) => {
+        const item = document.createElement('div');
+        const strong = document.createElement('strong'); strong.textContent = Number(value).toLocaleString('en-IN');
+        const heading = document.createElement('b'); heading.textContent = label;
+        const detail = document.createElement('span'); detail.className = 'muted'; detail.textContent = note;
+        item.append(strong, heading, detail); return item;
+      }));
+      document.querySelectorAll('[data-showcase-state]').forEach(button => button.addEventListener('click', () => {
+        $('indiaState').value = button.dataset.showcaseState;
+        $('indiaState').dispatchEvent(new Event('change'));
+      }));
+      updateShowcaseCoverage();
+      draw();
+      window.addEventListener('resize', () => { fit(); draw(); drawIndia(); });
+      return;
+    }
     await refreshStatus(''); draw(); await refreshPanels(''); await refreshReview(); await refreshOperations();
     window.addEventListener('resize', () => { fit(); draw(); drawIndia(); });
   } catch (err) {
-    $('hstat').textContent = 'hub unreachable: ' + err.message;
+    if (err.status === 401 || err.status === 403) {
+      $('hubSecurity').open = true;
+      $('hstat').textContent = err.status === 401
+        ? 'Hub access token required · enter it below to load operational data'
+        : 'Hub access denied · check your hub access token';
+    } else {
+      $('hstat').textContent = 'hub unreachable: ' + err.message;
+    }
   }
 }
 
@@ -960,6 +1207,7 @@ $('importWarning').addEventListener('click', importWarning);
 $('importCap').addEventListener('click', importCap);
 $('loadDemoWarning').addEventListener('click', loadDemoWarning);
 $('refreshOps').addEventListener('click', refreshOperations);
+$('refreshCitizenRequests').addEventListener('click', refreshCitizenRequests);
 $('createMission').addEventListener('click', createMission);
 window.setInterval(() => { if (document.visibilityState === 'visible' && G) refreshOperations(); }, 15000);
 

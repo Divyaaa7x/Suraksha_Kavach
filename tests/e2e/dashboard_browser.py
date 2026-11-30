@@ -98,16 +98,24 @@ def test_dashboard_token_entry_unlocks_authenticated_api(tmp_path):
             page.on("response", lambda response: asset_statuses.append(response.status)
                     if response.url.endswith("/v1/assets") else None)
             page.goto(url, wait_until="networkidle")
-            assert "hub unreachable:" in page.locator("#hstat").inner_text()
+            assert "Public map showcase" in page.locator("#hstat").inner_text()
+            assert page.locator("#showcasePanel").is_visible()
+            assert page.locator("#opsSection").is_hidden()
+            page.locator('[data-showcase-state="IN-AP"]').click()
+            page.wait_for_function("document.querySelector('#mapHeading').textContent.startsWith('Andhra Pradesh')")
+            page.locator('[data-showcase-state="IN-TG"]').click()
+            page.wait_for_function("document.querySelector('#mapHeading').textContent.startsWith('Telangana')")
 
-            page.locator("details").first.locator("summary").click()
+            page.locator("#hubSecurity summary").click()
             page.locator("#hubToken").fill(token)
             page.locator("#saveHubToken").click()
             page.wait_for_function("document.querySelector('#hstat').textContent.startsWith('pack DEMO-SYN-001')")
             page.wait_for_function("document.querySelectorAll('#origin option').length === 4")
 
-            assert 401 in asset_statuses and 200 in asset_statuses
+            assert asset_statuses and all(status == 200 for status in asset_statuses)
             assert page.locator("#origin option").count() == 4
+            assert page.locator("#showcasePanel").is_hidden()
+            assert page.locator("#opsSection").is_visible()
             browser.close()
     finally:
         server.should_exit = True
