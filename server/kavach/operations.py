@@ -302,6 +302,9 @@ class OperationsStore:
             raise ValueError("warning requires provider, attributable source_url, source_class, geometry and original; unavailable alert IDs and issue times may be null")
         if not isinstance(p["provider"],str) or not isinstance(p["source_url"],str) or not isinstance(p["original"],dict):
             raise ValueError("provider/source_url must be text and original must be an object")
+        if any(not isinstance(p.get(k), (str, type(None)))
+               for k in ("source_class", "warning_id", "original_alert_id", "update_of", "cancel_of")):
+            raise ValueError("warning identifiers and source_class must be text")
         if p["source_class"] not in {"ARCHIVED_OFFICIAL", "SIMULATED"}:
             raise ValueError("source_class must be ARCHIVED_OFFICIAL or SIMULATED")
         geometry = p["geometry"]

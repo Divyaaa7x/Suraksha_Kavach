@@ -99,7 +99,8 @@ def test_synthetic_coordinator_approval_is_disabled_by_default(client):
 
 
 def test_synthetic_coordinator_approval_requires_nonblank_rationale(tmp_path):
-    client = TestClient(create_app(PACK, tmp_path / "demo.sqlite3", demo_approvals_enabled=True))
+    client = TestClient(create_app(PACK, tmp_path / "demo.sqlite3", demo_approvals_enabled=True),
+                        base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
     response = client.post("/v1/demo/approvals", json={
         "asset_id": "C1", "approved_status": "VERIFIED_OPEN", "rationale": "   "
     })
