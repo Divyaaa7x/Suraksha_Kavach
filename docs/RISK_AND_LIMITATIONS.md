@@ -5,7 +5,7 @@ Updated 30 November 2026. Research prototype. Status words: PASS, FAIL, BLOCKED,
 - A supervisor approval synced from a phone over the network is rejected unless the hub already holds it.
 - The text model is trained on synthetic templates. Negation is weak ("nobody is stranded" is predicted STRANDED). Suggestion only.
 - An older signed manifest cannot replace a newer installed model, but a fresh install can still be served one. To withdraw a model, publish a higher version.
-- The app's default model registry is `ml/registry/` on `main`: until this work is merged there, a build from the branch cannot download the model unless built with `-PmodelRegistryUrl`.
+- The app downloads its model from `ml/registry/` on `main`; moving or deleting those files breaks fresh installs.
 - The ranker's gain is largely specific to one graph and synthetic closures.
 - Memory is well above 200 MB; no 2 GB validation.
 - V8 and V7.4 work reported by the user was not found and is not included.

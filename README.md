@@ -4,11 +4,25 @@
 
 Offline-first, human-approved decision support for flood-related road access in rural Telangana. The prototype combines an Android field app with a local command hub. It is not an emergency dispatch service or a road-safety certification system.
 
+## Presentation and demo
+
+CipherCop 2026, Track 2: AI Disaster Response. Team: Kolluri Chaturvedhi Narsimha, Ledalla Sree Divya, Chintala Siri, G. Chakravarthi Shiva.
+
+- [Slide deck](presentation/SurakshaKavach_CipherCop2026.pptx) (11 slides)
+- [Demo video](presentation/SurakshaKavach_Demo.mp4) (3 min 34 s, captions, no audio). Saving a report and inspection is not shown live because the phone had no GPS fix; that section shows the approved closure from an earlier test run.
+
 ## Try the Android prototype
 
-A local V6.1 DemoDebug APK was built at `android/app/build/outputs/apk/demo/debug/app-demo-debug.apk` (940,019,983 bytes). It embeds a combined Telangana + Andhra Pradesh offline map and route archive and was installed on a Pixel 8a. Atlas, Regions, offline map, place search, Directions, and Analysis were opened on-device. A previous Hyderabad→Warangal offline route attempt ended at the app's search limit, so this is a verified prototype build, not a working statewide directions release. The APK and combined archives are local build outputs and are not checked into this repository or published as a GitHub release. Earlier prereleases remain available in the [GitHub Releases](https://github.com/Divyaaa7x/Suraksha_Kavach/releases) page; they do not contain this V6.1 work.
+The current app is version 0.3.0-prototype. **There is no published APK for it yet**: build it from `android/` (see [Android app](#android-app)). The [Releases](https://github.com/Divyaaa7x/Suraksha_Kavach/releases) page holds older prereleases, which do not include the work below.
 
-This is a **demo/debug prototype**, not an operational or emergency-response app. It uses synthetic demo identities; statewide crossing statuses are unverified; route results need human field verification and are not navigation guidance. A real Hyderabad–Warangal offline route search hit its bounded search limit. A fresh GNSS fix, Nearby transfer with a second phone, and 2 GB device performance were not verified. See the [V6.1 implementation report](V6_1_IMPLEMENTATION_REPORT.md), [device test report](V6_1_DEVICE_TEST_REPORT.md), and [feature matrix](V6_1_FEATURE_MATRIX.md) for evidence and limitations.
+This is a **demo/debug prototype**, not an operational or emergency-response app. It uses synthetic demo identities, route results need human field verification, and it has not been validated on 2 GB phones. See [risks and limitations](docs/RISK_AND_LIMITATIONS.md), the [feature matrix](docs/FEATURE_IMPLEMENTATION_MATRIX.md) and the [phone test report](docs/ANDROID_ADB_DEVICE_TEST_REPORT.md).
+
+## New in 0.3.0
+
+- **On-device report category:** a signed text model is downloaded on first launch and suggests a category for a report note, offline. It is trained on synthetic sentences, only suggests, and is weak on negation.
+- **Rainfall context:** the hub serves `/v1/weather` from a saved Open-Meteo snapshot (or live with `KAVACH_WEATHER_LIVE=1`). Modelled data, not an IMD warning.
+- **Hub security:** commander and supervisor actions, including new approvals, need the actor's token or must come from the hub machine. There is still no TLS or real identity system.
+- **Telangana and Andhra Pradesh routing (desktop only):** see the [routing report](docs/HYDERABAD_TELANGANA_AP_ROUTING_REPORT.md). The database is not in this repository or in the app.
 
 ## Kavach Maps interface
 
@@ -26,7 +40,7 @@ The Pixel 8a smoke check verified map rendering, pilot route preview, menu navig
 
 ## Current implementation
 
-- **Android field app:** Compose screens for readiness, a pan/zoom India states overview, a statewide offline Telangana road map with waterways, settlements, facilities and mapped administrative boundaries, reports, route comparison, isolation/inspection analysis, private-LAN hub sync, Nearby Connections, and event audit. The app verifies its signed pack and map before showing data. No ML model is required.
+- **Android field app:** Compose screens for readiness, a pan/zoom India states overview, a statewide offline Telangana road map with waterways, settlements, facilities and mapped administrative boundaries, reports, route comparison, isolation/inspection analysis, private-LAN hub sync, Nearby Connections, and event audit. The app verifies its signed pack and map before showing data. The offline map, routing and reporting work without the ML model.
 - **Coordinator dashboard:** FastAPI dashboard/API with a local SQLite append-only event store, field-report review, route comparison, an India reference overview, and the same local road-detail map. It runs without external map tiles or other web assets.
 - **V5 warning-to-inspection prototype:** The local hub can import an archived IMD rainfall warning and its sourced Kamareddy district reference geometry, or one supplied CAP 1.2 XML alert. It records provenance and revisions, evaluates time-aware geographic road exposure, and ranks pilot crossings using signed structural criticality. Exposure is a screening result; it does not mean a crossing is flooded or closed.
 - **Mission and field loop:** With `KAVACH_DEMO_MODE=1`, the dashboard can create, queue and send an inspection mission to a synthetic squad. Android caches assigned missions and an append-only action outbox in Room, records separate delivery/read/human acknowledgement actions, and stores a signed task-linked observation offline before LAN sync. Supervisor verification writes a signed approval into the existing hub event log, which updates crossing status and route/isolation results. Demo identities are synthetic, visibly labelled and unsuitable for real response.
@@ -35,7 +49,7 @@ The Pixel 8a smoke check verified map rendering, pilot route preview, menu navig
 - **Map pack:** The India overview uses Natural Earth reference boundaries. Telangana detail is drawn from a spatially indexed OpenStreetMap Southern Zone snapshot, including 532,186 mapped road ways with Telangana nodes, nearby border context, waterways, places/facilities and available administrative boundary ways. The V6 APK embeds the 68.5 MB map archive and 244.2 MB compressed statewide route archive; these generated artifacts are not committed to Git. The state graph has 3.9 million nodes and 4.2 million directed edges. A long Hyderabad–Warangal coordinate route did not complete within the configured search bound, so the packaged graph does not yet establish production-ready statewide routing. Coverage reflects source mapping and is not a field survey. OSM tags do not establish crossing passability.
 - **Synthetic fixture:** A small invented graph used for deterministic golden tests and clearly labelled demo flows.
 
-### V6.1 regional data build
+### Earlier V6.1 regional data build (superseded by the routing report above)
 
 A pinned Southern Zone OSM build for Telangana plus Andhra Pradesh is generated outside Git; the combined map and route SQLite databases contain about 1.86 million map roads and 9.61 million route nodes / 10.20 million directed edges. Signed compressed archives (about 155 MB map and 589 MB routing) are stored at `D:\Suraksha_Kavach_V6_1_Data\maps` on the build machine and are not included in this repository. Four real-graph city-pair probes produced no route or hit the fixed 50,000-node cap. Do not treat the package as working statewide directions until those routing failures are fixed and validated.
 
